@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore:
+      - 'app/src/main/assets/flag_model.tflite'
+      - 'app/src/main/assets/flag_labels.json'
 
 jobs:
   build:
