@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train a robust screen-flag classifier with realistic placement, blur and occlusion."""
+"""Train a robust, pattern-aware screen-flag classifier with spatial feature pooling."""
 import io, json, os, random, urllib.request
 import numpy as np
 import pycountry
