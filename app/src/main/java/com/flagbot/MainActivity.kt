@@ -3,6 +3,9 @@ package com.flagbot
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.projection.MediaProjectionManager
@@ -18,6 +21,7 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var projectionManager: MediaProjectionManager
     private var receiverRegistered = false
+    private var lastCopiedFlag: String? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -27,6 +31,15 @@ class MainActivity : Activity() {
             val confidence = intent.getFloatExtra("confidence", 0f)
 
             resultText.text = result
+            val detectedName = Regex("^Flag detected: (.+?) \\([A-Z]{2,3}\\)$").find(result)?.groupValues?.get(1)
+            if (detectedName != null && detectedName != lastCopiedFlag) {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Flag name", detectedName))
+                lastCopiedFlag = detectedName
+                Toast.makeText(this@MainActivity, "$detectedName copied — paste it into TikTok chat", Toast.LENGTH_SHORT).show()
+            } else if (detectedName == null && (result.startsWith("Scanning") || result.startsWith("Screen capture"))) {
+                lastCopiedFlag = null
+            }
             statusText.text = if (result.startsWith("ERROR:") ||
                 result.startsWith("Frame error:") ||
                 result.startsWith("Recognition error:")) {
@@ -87,6 +100,7 @@ class MainActivity : Activity() {
                 else stopService(stopIntent)
                 statusText.text = "Detection stopped"
                 resultText.text = "No flag detected"
+                lastCopiedFlag = null
             }
         }
 
