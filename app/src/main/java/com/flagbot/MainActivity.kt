@@ -1,4 +1,3 @@
-
 package com.flagbot
 
 import android.app.Activity
@@ -7,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
@@ -14,10 +14,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 class MainActivity : Activity() {
-
     private lateinit var resultText: TextView
     private lateinit var statusText: TextView
     private lateinit var projectionManager: MediaProjectionManager
+    private var receiverRegistered = false
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -27,10 +27,14 @@ class MainActivity : Activity() {
             val confidence = intent.getFloatExtra("confidence", 0f)
 
             resultText.text = result
-            statusText.text = if (confidence >= 0.75f) {
+            statusText.text = if (result.startsWith("ERROR:") ||
+                result.startsWith("Frame error:") ||
+                result.startsWith("Recognition error:")) {
+                "Detection error"
+            } else if (confidence >= 0.75f) {
                 "Detection confidence: ${"%.0f".format(confidence * 100)}%"
             } else {
-                "Searching for a recognizable flag..."
+                "Screen capture active"
             }
         }
     }
@@ -48,28 +52,24 @@ class MainActivity : Activity() {
             setBackgroundColor(0xFF101820.toInt())
         }
 
-        fun makeText(value: String, size: Float): TextView {
-            return TextView(this).apply {
+        fun makeText(value: String, size: Float): TextView =
+            TextView(this).apply {
                 text = value
                 textSize = size
                 setTextColor(0xFFFFFFFF.toInt())
                 gravity = Gravity.CENTER
                 setPadding(8, 16, 8, 16)
             }
-        }
 
         val title = makeText("🌎 FlagBot", 32f)
-        val subtitle = makeText(
-            "Live Flag Detection",
-            18f
-        )
-
+        val subtitle = makeText("Live Flag Detection", 18f)
         statusText = makeText("Ready to scan", 16f)
         resultText = makeText("No flag detected yet", 23f)
 
         val startButton = Button(this).apply {
             text = "START LIVE DETECTION"
             setOnClickListener {
+                statusText.text = "Waiting for screen-sharing permission..."
                 startActivityForResult(
                     projectionManager.createScreenCaptureIntent(),
                     100
@@ -80,10 +80,13 @@ class MainActivity : Activity() {
         val stopButton = Button(this).apply {
             text = "STOP DETECTION"
             setOnClickListener {
-                stopService(
-                    Intent(this@MainActivity, ScreenCaptureService::class.java)
-                )
+                val stopIntent = Intent(this@MainActivity, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.STOP_ACTION
+                }
+                if (Build.VERSION.SDK_INT >= 26) stopService(stopIntent)
+                else stopService(stopIntent)
                 statusText.text = "Detection stopped"
+                resultText.text = "No flag detected"
             }
         }
 
@@ -91,60 +94,55 @@ class MainActivity : Activity() {
         layout.addView(subtitle)
         layout.addView(statusText)
         layout.addView(resultText)
-
         layout.addView(startButton)
         layout.addView(stopButton)
-
         setContentView(layout)
+
+        registerResultReceiver()
     }
 
-    override fun onResume() {
-        super.onResume()
-
+    private fun registerResultReceiver() {
+        if (receiverRegistered) return
         val filter = IntentFilter(ScreenCaptureService.RESULT_ACTION)
-
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
             registerReceiver(receiver, filter)
         }
+        receiverRegistered = true
     }
 
-    override fun onPause() {
-        super.onPause()
-        try {
+    override fun onDestroy() {
+        if (receiverRegistered) {
             unregisterReceiver(receiver)
-        } catch (_: Exception) {
+            receiverRegistered = false
         }
+        super.onDestroy()
     }
 
     @Deprecated("Uses the screen capture permission result")
-    override fun onActivityResult(
-        requestCode: Int,
-        resultCode: Int,
-        data: Intent?
-    ) {
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode == 100 && resultCode == RESULT_OK && data != null) {
-            val serviceIntent = Intent(
-                this,
-                ScreenCaptureService::class.java
-            ).apply {
-                action = ScreenCaptureService.START_ACTION
-                putExtra("resultCode", resultCode)
-                putExtra("data", data)
-            }
+        if (requestCode != 100) return
+        if (resultCode != RESULT_OK || data == null) {
+            statusText.text = "Screen-sharing permission was not granted"
+            return
+        }
 
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
-            }
+        val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.START_ACTION
+            putExtra("resultCode", resultCode)
+            putExtra("data", data)
+        }
 
-            statusText.text = "Screen capture starting..."
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent)
+            else startService(serviceIntent)
+            statusText.text = "Starting screen capture..."
+        } catch (e: Exception) {
+            statusText.text = "Could not start capture: ${e.message}"
         }
     }
 }
- 
