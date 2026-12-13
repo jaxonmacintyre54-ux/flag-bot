@@ -1,4 +1,3 @@
-
 package com.flagbot
 
 import android.app.*
@@ -31,16 +30,14 @@ class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
-
     private var processing = false
-    private var lastResult = ""
+    private var frameCount = 0
 
     private val labeler = ImageLabeling.getClient(
         ImageLabelerOptions.Builder()
-            .setConfidenceThreshold(0.50f)
+            .setConfidenceThreshold(0.30f)
             .build()
     )
 
@@ -66,13 +63,16 @@ class ScreenCaptureService : Service() {
 
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("FlagBot is running")
-            .setContentText("Analyzing your screen")
+            .setContentText("Capturing your screen...")
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .build()
 
         startForeground(1, notification)
 
-        val resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED)
+        val resultCode = intent.getIntExtra(
+            "resultCode",
+            Activity.RESULT_CANCELED
+        )
 
         val data = if (Build.VERSION.SDK_INT >= 33) {
             intent.getParcelableExtra("data", Intent::class.java)
@@ -82,6 +82,7 @@ class ScreenCaptureService : Service() {
         }
 
         if (data == null) {
+            sendResult("ERROR: Missing screen permission data", 0f)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -89,7 +90,8 @@ class ScreenCaptureService : Service() {
         try {
             startCapture(resultCode, data)
         } catch (e: Exception) {
-            Log.e("FlagBot", "Capture failed", e)
+            sendResult("ERROR: ${e.message}", 0f)
+            Log.e("FlagBot", "Capture startup failed", e)
             stopSelf()
         }
 
@@ -97,34 +99,55 @@ class ScreenCaptureService : Service() {
     }
 
     private fun startCapture(resultCode: Int, data: Intent) {
+
+        sendResult("Starting screen capture...", 0f)
+
         val manager = getSystemService(
             Context.MEDIA_PROJECTION_SERVICE
         ) as MediaProjectionManager
 
         projection = manager.getMediaProjection(resultCode, data)
 
+        if (projection == null) {
+            throw IllegalStateException("MediaProjection unavailable")
+        }
+
         thread = HandlerThread("FlagBotCapture").apply {
             start()
         }
+
         handler = Handler(thread!!.looper)
 
         val metrics = resources.displayMetrics
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
+
+        val width = metrics.widthPixels.coerceAtLeast(1)
+        val height = metrics.heightPixels.coerceAtLeast(1)
         val density = metrics.densityDpi
 
         imageReader = ImageReader.newInstance(
             width,
             height,
             PixelFormat.RGBA_8888,
-            2
+            3
         )
 
         imageReader!!.setOnImageAvailableListener(
             { reader ->
-                if (processing) return@setOnImageAvailableListener
 
-                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                val image = reader.acquireLatestImage()
+                    ?: return@setOnImageAvailableListener
+
+                frameCount++
+
+                if (frameCount == 1) {
+                    sendResult("Screen capture working! Analyzing...", 0f)
+                }
+
+                if (processing) {
+                    image.close()
+                    return@setOnImageAvailableListener
+                }
+
                 processing = true
 
                 try {
@@ -132,33 +155,28 @@ class ScreenCaptureService : Service() {
 
                     labeler.process(input)
                         .addOnSuccessListener { labels ->
+
                             val best = labels.maxByOrNull {
                                 it.confidence
                             }
 
                             if (best != null) {
-                                val name = best.text
-                                val confidence = best.confidence
-
-                                val output = if (
-                                    name.contains("flag", ignoreCase = true) ||
-                                    name.contains("banner", ignoreCase = true)
-                                ) {
-                                    "Possible flag detected"
-                                } else {
-                                    "Image: $name"
-                                }
-
-                                if (output != lastResult) {
-                                    lastResult = output
-                                    sendResult(output, confidence)
-                                }
+                                sendResult(
+                                    "Screen: ${best.text}",
+                                    best.confidence
+                                )
                             } else {
-                                sendResult("Scanning...", 0f)
+                                sendResult(
+                                    "Screen captured. No recognizable objects.",
+                                    0f
+                                )
                             }
                         }
-                        .addOnFailureListener {
-                            Log.e("FlagBot", "Image analysis failed", it)
+                        .addOnFailureListener { error ->
+                            sendResult(
+                                "Recognition error: ${error.message}",
+                                0f
+                            )
                         }
                         .addOnCompleteListener {
                             image.close()
@@ -168,7 +186,11 @@ class ScreenCaptureService : Service() {
                 } catch (e: Exception) {
                     image.close()
                     processing = false
-                    Log.e("FlagBot", "Frame failed", e)
+
+                    sendResult(
+                        "Frame error: ${e.message}",
+                        0f
+                    )
                 }
 
             },
@@ -178,6 +200,7 @@ class ScreenCaptureService : Service() {
         projection!!.registerCallback(
             object : MediaProjection.Callback() {
                 override fun onStop() {
+                    sendResult("Screen capture stopped", 0f)
                     stopSelf()
                 }
             },
@@ -194,15 +217,22 @@ class ScreenCaptureService : Service() {
             null,
             handler
         )
+
+        if (virtualDisplay == null) {
+            throw IllegalStateException("Virtual display creation failed")
+        }
+
+        sendResult("Screen capture active! Waiting for frames...", 0f)
     }
 
     private fun sendResult(result: String, confidence: Float) {
-        val intent = Intent(RESULT_ACTION).apply {
+        val broadcast = Intent(RESULT_ACTION).apply {
             setPackage(packageName)
             putExtra("result", result)
             putExtra("confidence", confidence)
         }
-        sendBroadcast(intent)
+
+        sendBroadcast(broadcast)
     }
 
     private fun createNotificationChannel() {
