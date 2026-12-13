@@ -379,26 +379,34 @@ class ScreenCaptureService : Service() {
     }
 
     private fun compareTemplateScore(sampled: IntArray, template: FlagTemplate): Float {
-        val actualMean = IntArray(3)
-        val expectedMean = IntArray(3)
+        // Preserve actual flag colours. Compensate only for a modest global
+        // brightness/tint shift instead of removing each image's average colour.
+        var redShift = 0
+        var greenShift = 0
+        var blueShift = 0
         for (i in sampled.indices) {
-            val a = sampled[i]; val b = template.pixels[i]
-            actualMean[0] += (a shr 16) and 255; actualMean[1] += (a shr 8) and 255; actualMean[2] += a and 255
-            expectedMean[0] += (b shr 16) and 255; expectedMean[1] += (b shr 8) and 255; expectedMean[2] += b and 255
+            val actual = sampled[i]
+            val expected = template.pixels[i]
+            redShift += ((actual shr 16) and 0xFF) - ((expected shr 16) and 0xFF)
+            greenShift += ((actual shr 8) and 0xFF) - ((expected shr 8) and 0xFF)
+            blueShift += (actual and 0xFF) - (expected and 0xFF)
         }
-        for (c in 0..2) { actualMean[c] /= sampled.size; expectedMean[c] /= sampled.size }
+        redShift = (redShift / sampled.size).coerceIn(-32, 32)
+        greenShift = (greenShift / sampled.size).coerceIn(-32, 32)
+        blueShift = (blueShift / sampled.size).coerceIn(-32, 32)
+
         var error = 0L
         for (i in sampled.indices) {
-            val a = sampled[i]; val b = template.pixels[i]
-            val av = intArrayOf((a shr 16) and 255, (a shr 8) and 255, a and 255)
-            val bv = intArrayOf((b shr 16) and 255, (b shr 8) and 255, b and 255)
-            for (c in 0..2) {
-                val ac = (av[c] - actualMean[c]).coerceIn(-128, 128)
-                val bc = (bv[c] - expectedMean[c]).coerceIn(-128, 128)
-                error += kotlin.math.abs(ac - bc)
-            }
+            val actual = sampled[i]
+            val expected = template.pixels[i]
+            val expectedR = (((expected shr 16) and 0xFF) + redShift).coerceIn(0, 255)
+            val expectedG = (((expected shr 8) and 0xFF) + greenShift).coerceIn(0, 255)
+            val expectedB = ((expected and 0xFF) + blueShift).coerceIn(0, 255)
+            error += kotlin.math.abs(((actual shr 16) and 0xFF) - expectedR)
+            error += kotlin.math.abs(((actual shr 8) and 0xFF) - expectedG)
+            error += kotlin.math.abs((actual and 0xFF) - expectedB)
         }
-        return 1f - error.toFloat() / (sampled.size * 3f * 256f)
+        return 1f - error.toFloat() / (sampled.size * 3f * 255f)
     }
     private fun compareTemplates(sampled: IntArray): Match {
         var best: Match? = null
