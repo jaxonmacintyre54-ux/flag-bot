@@ -36,6 +36,16 @@ jobs:
       - name: Train on-device flag classifier
         run: python scripts/train_flag_model.py
 
+      - name: Upload trained classifier backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlagBot-classifier-model
+          path: |
+            app/src/main/assets/flag_model.tflite
+            app/src/main/assets/flag_labels.json
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Save newly trained model
         run: |
           git config user.name "github-actions[bot]"
@@ -45,6 +55,7 @@ jobs:
             echo "The trained model is unchanged."
           else
             git commit -m "Update trained FlagBot AI model"
+            git pull --rebase origin main
             git push
           fi
 
