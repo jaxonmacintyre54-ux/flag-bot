@@ -9,6 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.view.View
+import android.view.MotionEvent
+import android.view.WindowManager
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -53,6 +58,9 @@ class ScreenCaptureService : Service() {
     private var scanWidthPercent = 100
     private var scanHeightPercent = 50
     private var templates: List<FlagTemplate> = emptyList()
+    private var windowManager: WindowManager? = null
+    private var scanBoxView: ScanBoxView? = null
+    private var scanBoxParams: WindowManager.LayoutParams? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -123,6 +131,7 @@ class ScreenCaptureService : Service() {
             scanTopPercent = intent.getIntExtra("scanTop", 0).coerceIn(0, 80)
             scanWidthPercent = intent.getIntExtra("scanWidth", 100).coerceIn(20, 100 - scanLeftPercent)
             scanHeightPercent = intent.getIntExtra("scanHeight", 50).coerceIn(20, 100 - scanTopPercent)
+            showScanBox()
             startCapture(resultCode, data)
         } catch (e: Exception) {
             Log.e(TAG, "Capture startup failed", e)
@@ -144,6 +153,122 @@ class ScreenCaptureService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .setOngoing(true)
             .build()
+    }
+
+
+    private fun showScanBox() {
+        if (scanBoxView != null) return
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val density = resources.displayMetrics.density
+        val size = (220 * density).toInt()
+        val params = WindowManager.LayoutParams(size, size,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT).apply {
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            x = (resources.displayMetrics.widthPixels - size) / 2
+            y = (160 * density).toInt()
+        }
+        val box = ScanBoxView(this) { x, y, w, h ->
+            val dm = resources.displayMetrics
+            scanLeftPercent = (x * 100f / dm.widthPixels).toInt().coerceIn(0, 99)
+            scanTopPercent = (y * 100f / dm.heightPixels).toInt().coerceIn(0, 99)
+            scanWidthPercent = (w * 100f / dm.widthPixels).toInt().coerceIn(1, 100 - scanLeftPercent)
+            scanHeightPercent = (h * 100f / dm.heightPixels).toInt().coerceIn(1, 100 - scanTopPercent)
+        }
+        scanBoxView = box
+        scanBoxParams = params
+        try {
+            windowManager?.addView(box, params)
+            box.updateArea(params.x, params.y, params.width, params.height)
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not show detection square", e)
+            scanBoxView = null
+            scanBoxParams = null
+        }
+    }
+
+    private inner class ScanBoxView(context: Context,
+        private val onAreaChanged: (Int, Int, Int, Int) -> Unit) : View(context) {
+        private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 230, 150)
+            style = Paint.Style.STROKE
+            strokeWidth = 5f * resources.displayMetrics.density
+        }
+        private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 230, 150)
+            style = Paint.Style.FILL
+        }
+        private var downX = 0f
+        private var downY = 0f
+        private var originX = 0
+        private var originY = 0
+        private var originSize = 0
+        private var resizing = false
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val inset = border.strokeWidth
+            canvas.drawRect(inset, inset, width - inset, height - inset, border)
+            val hs = 24f * resources.displayMetrics.density
+            canvas.drawRect(width - hs, height - hs, width.toFloat(), height.toFloat(), handle)
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 13f * resources.displayMetrics.density
+            }
+            canvas.drawText("FLAG SCAN AREA", 10f, 22f * resources.displayMetrics.density, tp)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val p = scanBoxParams ?: return false
+            val wm = windowManager ?: return false
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    originX = p.x
+                    originY = p.y
+                    originSize = p.width
+                    val zone = 42f * resources.displayMetrics.density
+                    resizing = event.x >= width - zone && event.y >= height - zone
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    val dm = resources.displayMetrics
+                    if (resizing) {
+                        val newSize = (originSize + maxOf(dx, dy)).coerceIn(
+                            (110 * resources.displayMetrics.density).toInt(),
+                            minOf(dm.widthPixels, dm.heightPixels))
+                        p.width = newSize
+                        p.height = newSize
+                    } else {
+                        p.x = (originX + dx).coerceIn(0, (dm.widthPixels - p.width).coerceAtLeast(0))
+                        p.y = (originY + dy).coerceIn(0, (dm.heightPixels - p.height).coerceAtLeast(0))
+                    }
+                    try { wm.updateViewLayout(this, p) } catch (_: Exception) {}
+                    onAreaChanged(p.x, p.y, p.width, p.height)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP -> return true
+            }
+            return true
+        }
+
+        fun updateArea(x: Int, y: Int, w: Int, h: Int) {
+            onAreaChanged(x, y, w, h)
+        }
+    }
+
+    private fun hideScanBox() {
+        try { scanBoxView?.let { windowManager?.removeView(it) } } catch (_: Exception) {}
+        scanBoxView = null
+        scanBoxParams = null
+        windowManager = null
     }
 
     private fun startCapture(resultCode: Int, data: Intent) {
@@ -352,6 +477,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopCapture() {
+        hideScanBox()
         try { virtualDisplay?.release() } catch (_: Exception) {}
         virtualDisplay = null
         try { imageReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
