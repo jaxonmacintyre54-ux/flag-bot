@@ -164,10 +164,8 @@ class ScreenCaptureService : Service() {
                 bitmap = rgbaImageToBitmap(image)
                 image.close()
                 val result = detectFlag(bitmap!!)
-                if (result != null && result.score >= 0.80f) {
+                if (result != null && result.score >= 0.40f) {
                     sendResult("Flag detected: ${result.template.name} (${result.template.code})", result.score)
-                } else if (result != null && result.score >= 0.68f) {
-                    sendResult("Possible flag: ${result.template.name} — checking...", result.score)
                 } else {
                     sendResult("Scanning the upper half for a flag...", result?.score ?: 0f)
                 }
@@ -237,7 +235,7 @@ class ScreenCaptureService : Service() {
         val first = ranked[0]
         val second = ranked.getOrNull(1)?.score ?: 0f
         // Require both a strong pixel match and separation from the next country.
-        return if (first.score >= 0.68f && first.score - second >= 0.018f) first else null
+        return if (first.score >= 0.40f && first.score - second >= 0.018f) first else null
     }
 
     private fun sampleRegion(bitmap: Bitmap, left: Int, top: Int, width: Int, height: Int): IntArray {
