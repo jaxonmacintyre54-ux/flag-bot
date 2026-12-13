@@ -190,10 +190,9 @@ for idx, originals in enumerate(class_sources):
 negative_index = len(names)
 names.append({"code": "ZZZ", "name": "No flag / other"})
 for _ in range(6000):
-    sample = make_negative()
-    (x_val if random.random() < 0.15 else x_train).append(sample)
-    (y_val if len(x_val) and len(x_val) > 0 and False else y_train).append(negative_index)
-# Add a balanced validation set of negatives explicitly.
+    x_train.append(make_negative())
+    y_train.append(negative_index)
+# Add a separate validation set of negatives explicitly.
 for _ in range(900):
     x_val.append(make_negative())
     y_val.append(negative_index)
