@@ -88,11 +88,14 @@ class MainActivity : Activity() {
         val startButton = Button(this).apply {
             text = "START LIVE DETECTION"
             setOnClickListener {
+                if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this@MainActivity)) {
+                    statusText.text = "Allow FlagBot to display over TikTok, then tap START again."
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:$packageName")))
+                    return@setOnClickListener
+                }
                 statusText.text = "Waiting for screen-sharing permission..."
-                startActivityForResult(
-                    projectionManager.createScreenCaptureIntent(),
-                    100
-                )
+                startActivityForResult(projectionManager.createScreenCaptureIntent(), 100)
             }
         }
 
@@ -133,7 +136,7 @@ class MainActivity : Activity() {
             layout.addView(seek)
         }
 
-        layout.addView(makeText("Detection area", 20f))
+        layout.addView(makeText("Detection area — drag the green square over the flag. Drag its bottom-right corner to resize.", 16f))
         addScanControl("Move left / right", scanLeft) { scanLeft = it.coerceIn(0, 80); scanWidth = scanWidth.coerceIn(20, 100 - scanLeft) }
         addScanControl("Move up / down", scanTop) { scanTop = it.coerceIn(0, 80); scanHeight = scanHeight.coerceIn(20, 100 - scanTop) }
         addScanControl("Area width", scanWidth) { scanWidth = it.coerceIn(20, 100 - scanLeft) }
