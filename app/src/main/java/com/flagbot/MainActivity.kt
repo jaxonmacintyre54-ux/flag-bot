@@ -16,6 +16,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.SeekBar
+import android.widget.ScrollView
 
 class MainActivity : Activity() {
     private lateinit var resultText: TextView
@@ -133,13 +134,13 @@ class MainActivity : Activity() {
         }
 
         layout.addView(makeText("Detection area", 20f))
-        addScanControl("Move left / right", scanLeft) { scanLeft = it.coerceIn(0, 80) }
-        addScanControl("Move up / down", scanTop) { scanTop = it.coerceIn(0, 80) }
+        addScanControl("Move left / right", scanLeft) { scanLeft = it.coerceIn(0, 80); scanWidth = scanWidth.coerceIn(20, 100 - scanLeft) }
+        addScanControl("Move up / down", scanTop) { scanTop = it.coerceIn(0, 80); scanHeight = scanHeight.coerceIn(20, 100 - scanTop) }
         addScanControl("Area width", scanWidth) { scanWidth = it.coerceIn(20, 100 - scanLeft) }
         addScanControl("Area height", scanHeight) { scanHeight = it.coerceIn(20, 100 - scanTop) }
         layout.addView(startButton)
         layout.addView(stopButton)
-        setContentView(layout)
+        setContentView(ScrollView(this).apply { addView(layout) })
 
         registerResultReceiver()
     }
