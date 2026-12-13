@@ -464,7 +464,10 @@ class ScreenCaptureService : Service() {
     private fun sendResult(result: String, confidence: Float) {
         val broadcast = Intent(RESULT_ACTION).apply {
             setPackage(packageName)
-            putExtra("result", result)
+            val shownResult = if (result.startsWith("Scanning selected area") && lastCandidates.isNotBlank()) {
+                "No reliable match. Top matches: $lastCandidates"
+            } else result
+            putExtra("result", shownResult)
             putExtra("confidence", confidence)
         }
         sendBroadcast(broadcast)
