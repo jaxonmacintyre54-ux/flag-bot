@@ -432,9 +432,11 @@ class ScreenCaptureService : Service() {
                 }
             }
             if (localBest != null && localBest.score >= 0.24f) {
+                val trackedWidth = trackedR - trackedL
+                val trackedHeight = trackedB - trackedT
                 trackedL = chosenL; trackedT = chosenT
-                trackedR = chosenL + (trackedR - trackedL)
-                trackedB = chosenT + (trackedB - trackedT)
+                trackedR = chosenL + trackedWidth
+                trackedB = chosenT + trackedHeight
                 applyTrackedBox(bitmap)
                 return localBest
             }
