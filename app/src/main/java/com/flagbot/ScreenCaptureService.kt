@@ -319,7 +319,7 @@ class ScreenCaptureService : Service() {
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             frameCount++
             if (frameCount == 1) sendResult("Screen capture working. Preparing flag scan...", 0f)
-            if (processing || frameCount % 10 != 0) {
+            if (processing || frameCount % 3 != 0) {
                 image.close()
                 return@setOnImageAvailableListener
             }
@@ -330,17 +330,28 @@ class ScreenCaptureService : Service() {
                 bitmap = rgbaImageToBitmap(image)
                 image.close()
                 val result = detectFlag(bitmap!!)
-                if (result != null && result.score >= 0.45f && result.score - lastRunnerUpScore >= 0.08f) {
-                    if (candidateCode == result.label.code) {
-                        candidateCount++
+                if (result != null) {
+                    val margin = result.score - lastRunnerUpScore
+                    // A very clear prediction can be reported immediately. Blurrier
+                    // early frames need two matching scans to avoid a false country.
+                    val instantMatch = result.score >= 0.72f && margin >= 0.18f
+                    val earlyMatch = result.score >= 0.34f && margin >= 0.06f
+                    if (earlyMatch || instantMatch) {
+                        if (candidateCode == result.label.code) {
+                            candidateCount++
+                        } else {
+                            candidateCode = result.label.code
+                            candidateCount = 1
+                        }
+                        if (instantMatch || candidateCount >= 2) {
+                            sendResult("Flag detected: ${result.label.name} (${result.label.code})", result.score)
+                        } else {
+                            sendResult("Checking possible flag...", result.score)
+                        }
                     } else {
-                        candidateCode = result.label.code
-                        candidateCount = 1
-                    }
-                    if (candidateCount >= 2) {
-                        sendResult("Flag detected: ${result.label.name} (${result.label.code})", result.score)
-                    } else {
-                        sendResult("Checking possible flag...", result.score)
+                        candidateCode = null
+                        candidateCount = 0
+                        sendResult("Scanning selected area for a flag...", result.score)
                     }
                 } else {
                     candidateCode = null
