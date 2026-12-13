@@ -186,7 +186,7 @@ for idx, originals in enumerate(class_sources):
         val_ids = set()
     for source_id, source in enumerate(originals):
         target_x, target_y = (x_val, y_val) if source_id in val_ids else (x_train, y_train)
-        count = 16 if source_id in val_ids else 32
+        count = 16 if source_id in val_ids else 64
         for _ in range(count):
             target_x.append(augment_flag(source, strong=source_id in val_ids))
             target_y.append(idx)
