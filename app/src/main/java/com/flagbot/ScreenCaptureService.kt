@@ -53,6 +53,7 @@ class ScreenCaptureService : Service() {
     private var frameCount = 0
     private var candidateCode: String? = null
     private var candidateCount = 0
+    private var lastCandidates = ""
     private var scanLeftPercent = 0
     private var scanTopPercent = 0
     private var scanWidthPercent = 100
@@ -163,7 +164,7 @@ class ScreenCaptureService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
         val boxWidth = (resources.displayMetrics.widthPixels * 0.82f).toInt()
-        val boxHeight = (resources.displayMetrics.heightPixels * 0.36f).toInt()
+        val boxHeight = (boxWidth / 1.55f).toInt().coerceAtLeast((120 * density).toInt())
         val params = WindowManager.LayoutParams(boxWidth, boxHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -372,40 +373,33 @@ class ScreenCaptureService : Service() {
         val ranked = templates.map { Match(it, compareTemplateScore(sampled, it)) }
             .sortedByDescending { it.score }
         val best = ranked.firstOrNull() ?: return null
+        lastCandidates = ranked.take(3).joinToString(" | ") { it.template.name + " " + (it.score * 100).toInt() + "%" }
         val runnerUp = ranked.getOrNull(1)?.score ?: 0f
-        // Avoid confidently naming a country when two patterns are nearly indistinguishable.
-        return if (best.score >= 0.80f && best.score - runnerUp >= 0.025f) best else null
+        return if (best.score >= 0.88f && best.score - runnerUp >= 0.045f) best else null
     }
 
     private fun compareTemplateScore(sampled: IntArray, template: FlagTemplate): Float {
+        val actualMean = IntArray(3)
+        val expectedMean = IntArray(3)
+        for (i in sampled.indices) {
+            val a = sampled[i]; val b = template.pixels[i]
+            actualMean[0] += (a shr 16) and 255; actualMean[1] += (a shr 8) and 255; actualMean[2] += a and 255
+            expectedMean[0] += (b shr 16) and 255; expectedMean[1] += (b shr 8) and 255; expectedMean[2] += b and 255
+        }
+        for (c in 0..2) { actualMean[c] /= sampled.size; expectedMean[c] /= sampled.size }
         var error = 0L
         for (i in sampled.indices) {
-            val a = sampled[i]
-            val b = template.pixels[i]
-            error += kotlin.math.abs(((a shr 16) and 255) - ((b shr 16) and 255))
-            error += kotlin.math.abs(((a shr 8) and 255) - ((b shr 8) and 255))
-            error += kotlin.math.abs((a and 255) - (b and 255))
-        }
-        val raw = 1f - error.toFloat() / (sampled.size * 3f * 255f)
-        // Compare coarse row/column color structure as well as individual pixels.
-        var structureError = 0L
-        for (y in 0 until SAMPLE_H) {
-            for (x in 0 until SAMPLE_W) {
-                val i = y * SAMPLE_W + x
-                val right = y * SAMPLE_W + minOf(x + 1, SAMPLE_W - 1)
-                val down = minOf(y + 1, SAMPLE_H - 1) * SAMPLE_W + x
-                val ar = sampled[i]; val br = template.pixels[i]
-                structureError += kotlin.math.abs(((sampled[right] shr 16) and 255) - ((template.pixels[right] shr 16) and 255))
-                structureError += kotlin.math.abs(((sampled[down] shr 8) and 255) - ((template.pixels[down] shr 8) and 255))
-                // Edge differences emphasize stripe and boundary placement.
-                structureError += kotlin.math.abs((((ar shr 16) and 255) - ((sampled[right] shr 16) and 255)) -
-                    (((br shr 16) and 255) - ((template.pixels[right] shr 16) and 255)))
+            val a = sampled[i]; val b = template.pixels[i]
+            val av = intArrayOf((a shr 16) and 255, (a shr 8) and 255, a and 255)
+            val bv = intArrayOf((b shr 16) and 255, (b shr 8) and 255, b and 255)
+            for (c in 0..2) {
+                val ac = (av[c] - actualMean[c]).coerceIn(-128, 128)
+                val bc = (bv[c] - expectedMean[c]).coerceIn(-128, 128)
+                error += kotlin.math.abs(ac - bc)
             }
         }
-        val structure = 1f - structureError.toFloat() / (SAMPLE_W * SAMPLE_H * 3f * 255f)
-        return raw * 0.72f + structure * 0.28f
+        return 1f - error.toFloat() / (sampled.size * 3f * 256f)
     }
-
     private fun compareTemplates(sampled: IntArray): Match {
         var best: Match? = null
         val count = sampled.size.toFloat()
