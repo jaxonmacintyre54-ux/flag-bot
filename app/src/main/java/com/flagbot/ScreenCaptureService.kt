@@ -236,8 +236,8 @@ class ScreenCaptureService : Service() {
         if (ranked.isEmpty()) return null
         val first = ranked[0]
         val second = ranked.getOrNull(1)?.score ?: 0f
-        // Similar-looking flags are held back rather than confidently misidentified.
-        return if (first.score >= 0.80f && first.score - second >= 0.018f) first else first
+        // Require both a strong pixel match and separation from the next country.
+        return if (first.score >= 0.68f && first.score - second >= 0.018f) first else null
     }
 
     private fun sampleRegion(bitmap: Bitmap, left: Int, top: Int, width: Int, height: Int): IntArray {
