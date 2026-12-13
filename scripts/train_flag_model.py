@@ -85,7 +85,7 @@ x = np.asarray(x, dtype=np.float32)
 y = np.asarray(y, dtype=np.int32)
 order = np.random.permutation(len(x))
 x, y = x[order], y[order]
-print(f"Training {len(images)} country classes from {len(x)} augmented images.")
+print(f"Training {len(names) - 1} country classes plus one no-flag class from {len(x)} images.")
 
 inputs = tf.keras.Input(shape=(H, W, 3))
 z = tf.keras.layers.Conv2D(24, 5, strides=2, padding="same", activation="relu")(inputs)
@@ -98,7 +98,7 @@ z = tf.keras.layers.SeparableConv2D(96, 3, strides=2, padding="same", activation
 z = tf.keras.layers.GlobalAveragePooling2D()(z)
 z = tf.keras.layers.Dropout(0.25)(z)
 z = tf.keras.layers.Dense(128, activation="relu")(z)
-outputs = tf.keras.layers.Dense(len(images), activation="softmax")(z)
+outputs = tf.keras.layers.Dense(len(names), activation="softmax")(z)
 model = tf.keras.Model(inputs, outputs)
 model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.001),
               loss="sparse_categorical_crossentropy", metrics=["accuracy"])
