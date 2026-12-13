@@ -40,8 +40,10 @@ def augment(source):
         im = ImageEnhance.Contrast(im).enhance(random.uniform(0.70, 1.30))
     if random.random() < 0.50:
         im = ImageEnhance.Color(im).enhance(random.uniform(0.75, 1.25))
-    if random.random() < 0.25:
-        im = im.filter(ImageFilter.GaussianBlur(random.uniform(0.2, 1.0)))
+    # The real flag starts heavily blurred and becomes clearer over time.
+    # Train on a broad blur range so early frames are still recognizable.
+    if random.random() < 0.80:
+        im = im.filter(ImageFilter.GaussianBlur(random.uniform(0.2, 3.2)))
     if random.random() < 0.45:
         a, b, c = random.uniform(0.88, 1.12), random.uniform(-0.10, 0.10), random.uniform(-5, 5)
         d, e, f = random.uniform(-0.06, 0.06), random.uniform(0.90, 1.10), random.uniform(-3, 3)
