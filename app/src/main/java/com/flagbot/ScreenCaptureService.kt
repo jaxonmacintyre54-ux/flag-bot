@@ -151,7 +151,7 @@ class ScreenCaptureService : Service() {
                 bitmap = rgbaImageToBitmap(image)
                 image.close()
 
-                val frameBitmap = bitmap
+                val frameBitmap = bitmap ?: throw IllegalStateException("Could not create frame bitmap")
                 val input = InputImage.fromBitmap(frameBitmap, 0)
                 labeler.process(input)
                     .addOnSuccessListener { labels ->
@@ -171,7 +171,7 @@ class ScreenCaptureService : Service() {
                         processing = false
                     }
             } catch (e: Exception) {
-                if (!image.isClosed) image.close()
+                try { image.close() } catch (_: Exception) {}
                 bitmap?.recycle()
                 processing = false
                 Log.e(TAG, "Frame processing failed", e)
