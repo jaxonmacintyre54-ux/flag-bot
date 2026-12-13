@@ -40,10 +40,17 @@ def augment(source):
         im = ImageEnhance.Contrast(im).enhance(random.uniform(0.70, 1.30))
     if random.random() < 0.50:
         im = ImageEnhance.Color(im).enhance(random.uniform(0.75, 1.25))
-    # The real flag starts heavily blurred and becomes clearer over time.
-    # Train on a broad blur range so early frames are still recognizable.
-    if random.random() < 0.80:
-        im = im.filter(ImageFilter.GaussianBlur(random.uniform(0.2, 3.2)))
+    # Simulate the very first low-detail frames: strong blur, low contrast,
+    # and tiny-resolution previews enlarged back to the model input size.
+    if random.random() < 0.90:
+        im = im.filter(ImageFilter.GaussianBlur(random.uniform(0.3, 5.5)))
+    if random.random() < 0.55:
+        tiny_w = random.randint(8, 28)
+        tiny_h = max(6, int(tiny_w * H / W))
+        im = im.resize((tiny_w, tiny_h), Image.Resampling.BILINEAR)
+        im = im.resize((W, H), Image.Resampling.BILINEAR)
+    if random.random() < 0.35:
+        im = ImageEnhance.Contrast(im).enhance(random.uniform(0.35, 0.75))
     if random.random() < 0.45:
         a, b, c = random.uniform(0.88, 1.12), random.uniform(-0.10, 0.10), random.uniform(-5, 5)
         d, e, f = random.uniform(-0.06, 0.06), random.uniform(0.90, 1.10), random.uniform(-3, 3)
@@ -53,7 +60,7 @@ def augment(source):
 
 x, y = [], []
 for idx, im in enumerate(images):
-    for _ in range(28):
+    for _ in range(40):
         x.append(augment(im))
         y.append(idx)
 # Add a dedicated non-flag class so ordinary TikTok screens do not have
