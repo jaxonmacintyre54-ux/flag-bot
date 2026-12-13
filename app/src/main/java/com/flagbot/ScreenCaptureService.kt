@@ -184,7 +184,7 @@ class ScreenCaptureService : Service() {
             val dm = resources.displayMetrics
             for (i in 0..3) {
                 quadX[i] = ((params.x + xs[i]) / dm.widthPixels.toFloat()).coerceIn(0f, 1f)
-                quadY[i] = ((params.y + ys[i] - panelHeight) / dm.heightPixels.toFloat()).coerceIn(0f, 1f)
+                quadY[i] = ((params.y + ys[i]) / dm.heightPixels.toFloat()).coerceIn(0f, 1f)
             }
         }
         scanBoxView = box
