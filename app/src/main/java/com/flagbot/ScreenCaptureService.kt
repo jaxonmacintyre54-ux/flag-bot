@@ -46,6 +46,8 @@ class ScreenCaptureService : Service() {
     private var captureHandler: Handler? = null
     @Volatile private var processing = false
     private var frameCount = 0
+    private var candidateCode: String? = null
+    private var candidateCount = 0
     private var templates: List<FlagTemplate> = emptyList()
 
     override fun onCreate() {
@@ -164,9 +166,21 @@ class ScreenCaptureService : Service() {
                 bitmap = rgbaImageToBitmap(image)
                 image.close()
                 val result = detectFlag(bitmap!!)
-                if (result != null && result.score >= 0.40f) {
-                    sendResult("Flag detected: ${result.template.name} (${result.template.code})", result.score)
+                if (result != null && result.score >= 0.78f) {
+                    if (candidateCode == result.template.code) {
+                        candidateCount++
+                    } else {
+                        candidateCode = result.template.code
+                        candidateCount = 1
+                    }
+                    if (candidateCount >= 2) {
+                        sendResult("Flag detected: ${result.template.name} (${result.template.code})", result.score)
+                    } else {
+                        sendResult("Checking possible flag...", result.score)
+                    }
                 } else {
+                    candidateCode = null
+                    candidateCount = 0
                     sendResult("Scanning the upper half for a flag...", result?.score ?: 0f)
                 }
             } catch (e: Exception) {
@@ -235,7 +249,7 @@ class ScreenCaptureService : Service() {
         val first = ranked[0]
         val second = ranked.getOrNull(1)?.score ?: 0f
         // Require both a strong pixel match and separation from the next country.
-        return if (first.score >= 0.40f && first.score - second >= 0.018f) first else null
+        return if (first.score >= 0.78f && first.score - second >= 0.04f) first else null
     }
 
     private fun sampleRegion(bitmap: Bitmap, left: Int, top: Int, width: Int, height: Int): IntArray {
