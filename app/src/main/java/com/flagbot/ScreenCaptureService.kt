@@ -407,7 +407,7 @@ class ScreenCaptureService : Service() {
         lastCandidates = lines.joinToString(" | ")
         while (lines.size < 3) lines.add("\${lines.size + 1}. —")
         scanBoxView?.post { scanBoxView?.setCandidates(lines) }
-        return matches.firstOrNull()
+        return matches.firstOrNull()?.takeIf { it.label.code != "ZZZ" }
     }
 
     private fun rgbaImageToBitmap(image: Image): Bitmap {
