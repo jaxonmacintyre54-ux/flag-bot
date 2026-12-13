@@ -167,8 +167,8 @@ class ScreenCaptureService : Service() {
         if (scanBoxView != null) return
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
-        val boxWidth = (resources.displayMetrics.widthPixels * 0.82f).toInt()
-        val boxHeight = (boxWidth / 1.55f).toInt().coerceAtLeast((120 * density).toInt())
+        val boxWidth = resources.displayMetrics.widthPixels
+        val boxHeight = resources.displayMetrics.heightPixels
         val panelHeight = overlayPanelHeight
         val params = WindowManager.LayoutParams(boxWidth, boxHeight + panelHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -177,8 +177,8 @@ class ScreenCaptureService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT).apply {
             gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            x = (resources.displayMetrics.widthPixels - boxWidth) / 2
-            y = (160 * density).toInt()
+            x = 0
+            y = 0
         }
         val box = ScanBoxView(this) { xs, ys ->
             val dm = resources.displayMetrics
@@ -229,10 +229,10 @@ class ScreenCaptureService : Service() {
 
         fun setInitialCorners(w: Float, h: Float, topInset: Float) {
             panelTop = topInset
-            px[0] = 0f; py[0] = topInset
-            px[1] = w; py[1] = topInset
-            px[2] = w; py[2] = topInset + h
-            px[3] = 0f; py[3] = topInset + h
+            px[0] = w * 0.08f; py[0] = topInset + h * 0.08f
+            px[1] = w * 0.92f; py[1] = topInset + h * 0.08f
+            px[2] = w * 0.92f; py[2] = h * 0.62f
+            px[3] = w * 0.08f; py[3] = h * 0.62f
             publish()
             invalidate()
         }
@@ -244,6 +244,14 @@ class ScreenCaptureService : Service() {
         fun setCandidates(lines: List<String>) {
             candidateLines = lines
             postInvalidate()
+        }
+
+        fun setAutoBounds(l: Float, t: Float, r: Float, b: Float) {
+            px[0] = l.coerceIn(0f, width.toFloat()); py[0] = t.coerceIn(panelTop, height.toFloat())
+            px[1] = r.coerceIn(0f, width.toFloat()); py[1] = t.coerceIn(panelTop, height.toFloat())
+            px[2] = r.coerceIn(0f, width.toFloat()); py[2] = b.coerceIn(panelTop, height.toFloat())
+            px[3] = l.coerceIn(0f, width.toFloat()); py[3] = b.coerceIn(panelTop, height.toFloat())
+            publish(); invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -291,7 +299,7 @@ class ScreenCaptureService : Service() {
                     return true
                 }
             }
-            return true
+            return false
         }
     }
 
@@ -319,7 +327,7 @@ class ScreenCaptureService : Service() {
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             frameCount++
             if (frameCount == 1) sendResult("Screen capture working. Preparing flag scan...", 0f)
-            if (processing || frameCount % 3 != 0) {
+            if (processing || frameCount % 6 != 0) {
                 image.close()
                 return@setOnImageAvailableListener
             }
@@ -383,8 +391,50 @@ class ScreenCaptureService : Service() {
         sendResult("Screen capture active. Scanning selected area...", 0f)
     }
 
-    // Rectify the four scan corners and classify the crop with the on-device model.
+    // Find likely flag locations across the upper screen using a multi-scale sliding scan.
     private fun detectFlag(bitmap: Bitmap): Match? {
+        val widths = floatArrayOf(0.34f, 0.52f, 0.72f)
+        var best: Match? = null
+        var bestQuality = -1f
+        var bestL = 0f; var bestT = 0f; var bestR = 1f; var bestB = 0.5f
+        for (cropW in widths) {
+            val cropH = (cropW / 1.5f).coerceAtMost(0.62f)
+            val stepX = cropW * 0.62f
+            val stepY = cropH * 0.62f
+            var top = 0.04f
+            while (top + cropH <= 0.72f) {
+                var left = 0f
+                while (left + cropW <= 1.001f) {
+                    for (i in 0..3) {
+                        quadX[i] = if (i == 0 || i == 3) left else left + cropW
+                        quadY[i] = if (i < 2) top else top + cropH
+                    }
+                    val found = classifyCurrentQuad(bitmap)
+                    if (found != null) {
+                        val quality = found.score + (found.score - lastRunnerUpScore) * 0.55f
+                        if (quality > bestQuality) {
+                            bestQuality = quality; best = found
+                            bestL = left; bestT = top; bestR = left + cropW; bestB = top + cropH
+                        }
+                    }
+                    left += stepX
+                }
+                top += stepY
+            }
+        }
+        if (best != null) {
+            for (i in 0..3) {
+                quadX[i] = if (i == 0 || i == 3) bestL else bestR
+                quadY[i] = if (i < 2) bestT else bestB
+            }
+            val dm = resources.displayMetrics
+            scanBoxView?.post { scanBoxView?.setAutoBounds(bestL * dm.widthPixels, bestT * dm.heightPixels,
+                bestR * dm.widthPixels, bestB * dm.heightPixels) }
+        }
+        return best
+    }
+
+    private fun classifyCurrentQuad(bitmap: Bitmap): Match? {
         val interpreter = model ?: return null
         val input = modelInput ?: return null
         val output = modelOutput ?: return null
@@ -393,15 +443,14 @@ class ScreenCaptureService : Service() {
             val v = (sy + 0.5f) / MODEL_H
             for (sx in 0 until MODEL_W) {
                 val u = (sx + 0.5f) / MODEL_W
-                val tx = quadX[0] * (1f - u) + quadX[1] * u
-                val ty = quadY[0] * (1f - u) + quadY[1] * u
-                val bx = quadX[3] * (1f - u) + quadX[2] * u
-                val by = quadY[3] * (1f - u) + quadY[2] * u
-                val nx = tx * (1f - v) + bx * v
-                val ny = ty * (1f - v) + by * v
-                val x = (nx * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-                val y = (ny * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-                val color = bitmap.getPixel(x, y)
+                val tx = quadX[0] * (1f-u) + quadX[1] * u
+                val ty = quadY[0] * (1f-u) + quadY[1] * u
+                val bx = quadX[3] * (1f-u) + quadX[2] * u
+                val by = quadY[3] * (1f-u) + quadY[2] * u
+                val nx = tx * (1f-v) + bx * v
+                val ny = ty * (1f-v) + by * v
+                val color = bitmap.getPixel((nx * bitmap.width).toInt().coerceIn(0, bitmap.width-1),
+                    (ny * bitmap.height).toInt().coerceIn(0, bitmap.height-1))
                 input.putFloat(((color shr 16) and 255) / 255f)
                 input.putFloat(((color shr 8) and 255) / 255f)
                 input.putFloat((color and 255) / 255f)
@@ -412,11 +461,9 @@ class ScreenCaptureService : Service() {
         val ranked = output[0].indices.sortedByDescending { output[0][it] }.take(3)
         val matches = ranked.map { Match(labels[it], output[0][it]) }
         lastRunnerUpScore = matches.getOrNull(1)?.score ?: 0f
-        val lines = matches.mapIndexed { i, m ->
-            "\${i + 1}. \${m.label.name}  \${(m.score * 100).toInt()}% score"
-        }.toMutableList()
+        val lines = matches.mapIndexed { i, m -> "${i+1}. ${m.label.name}  ${(m.score*100).toInt()}% score" }.toMutableList()
         lastCandidates = lines.joinToString(" | ")
-        while (lines.size < 3) lines.add("\${lines.size + 1}. —")
+        while (lines.size < 3) lines.add("${lines.size+1}. —")
         scanBoxView?.post { scanBoxView?.setCandidates(lines) }
         return matches.firstOrNull()?.takeIf { it.label.code != "ZZZ" }
     }
