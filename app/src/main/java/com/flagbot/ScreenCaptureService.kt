@@ -57,6 +57,8 @@ class ScreenCaptureService : Service() {
     private var scanTopPercent = 0
     private var scanWidthPercent = 100
     private var scanHeightPercent = 50
+    private val quadX = floatArrayOf(0f, 1f, 1f, 0f)
+    private val quadY = floatArrayOf(0f, 0f, 1f, 1f)
     private var templates: List<FlagTemplate> = emptyList()
     private var windowManager: WindowManager? = null
     private var scanBoxView: ScanBoxView? = null
@@ -172,99 +174,102 @@ class ScreenCaptureService : Service() {
             x = (resources.displayMetrics.widthPixels - boxWidth) / 2
             y = (160 * density).toInt()
         }
-        val box = ScanBoxView(this) { x, y, w, h ->
+        val box = ScanBoxView(this) { xs, ys ->
             val dm = resources.displayMetrics
-            scanLeftPercent = (x * 100f / dm.widthPixels).toInt().coerceIn(0, 99)
-            scanTopPercent = (y * 100f / dm.heightPixels).toInt().coerceIn(0, 99)
-            scanWidthPercent = (w * 100f / dm.widthPixels).toInt().coerceIn(1, 100 - scanLeftPercent)
-            scanHeightPercent = (h * 100f / dm.heightPixels).toInt().coerceIn(1, 100 - scanTopPercent)
+            for (i in 0..3) {
+                quadX[i] = ((params.x + xs[i]) / dm.widthPixels.toFloat()).coerceIn(0f, 1f)
+                quadY[i] = ((params.y + ys[i]) / dm.heightPixels.toFloat()).coerceIn(0f, 1f)
+            }
         }
         scanBoxView = box
         scanBoxParams = params
         try {
             windowManager?.addView(box, params)
-            box.updateArea(params.x, params.y, params.width, params.height)
+            box.setInitialCorners(boxWidth.toFloat(), boxHeight.toFloat())
         } catch (e: Exception) {
-            Log.e(TAG, "Could not show detection square", e)
+            Log.e(TAG, "Could not show detection box", e)
             scanBoxView = null
             scanBoxParams = null
         }
     }
 
-    private inner class ScanBoxView(context: Context,
-        private val onAreaChanged: (Int, Int, Int, Int) -> Unit) : View(context) {
-        private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private inner class ScanBoxView(
+        context: Context,
+        private val onCornersChanged: (FloatArray, FloatArray) -> Unit
+    ) : View(context) {
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(0, 230, 150)
             style = Paint.Style.STROKE
-            strokeWidth = 5f * resources.displayMetrics.density
+            strokeWidth = 4f * resources.displayMetrics.density
         }
-        private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(0, 230, 150)
             style = Paint.Style.FILL
         }
+        private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 13f * resources.displayMetrics.density
+        }
+        private val px = floatArrayOf(0f, 0f, 0f, 0f)
+        private val py = floatArrayOf(0f, 0f, 0f, 0f)
+        private var activeCorner = -1
         private var downX = 0f
         private var downY = 0f
-        private var originX = 0
-        private var originY = 0
-        private var originWidth = 0
-        private var originHeight = 0
-        private var resizeX = false
-        private var resizeY = false
+        private val radius = 15f * resources.displayMetrics.density
+
+        fun setInitialCorners(w: Float, h: Float) {
+            px[0] = 0f; py[0] = 0f
+            px[1] = w; py[1] = 0f
+            px[2] = w; py[2] = h
+            px[3] = 0f; py[3] = h
+            publish()
+            invalidate()
+        }
+
+        private fun publish() {
+            onCornersChanged(px.copyOf(), py.copyOf())
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val inset = border.strokeWidth
-            canvas.drawRect(inset, inset, width - inset, height - inset, border)
-            val hs = 26f * resources.displayMetrics.density
-            canvas.drawRect(width - hs, 0f, width.toFloat(), height.toFloat(), handle)
-            canvas.drawRect(0f, height - hs, width.toFloat(), height.toFloat(), handle)
-            canvas.drawRect(width - hs, height - hs, width.toFloat(), height.toFloat(), border)
-            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 13f * resources.displayMetrics.density
+            for (i in 0..3) {
+                val next = (i + 1) % 4
+                canvas.drawLine(px[i], py[i], px[next], py[next], linePaint)
+                canvas.drawCircle(px[i], py[i], radius, handlePaint)
             }
-            canvas.drawText("FLAG SCAN AREA", 10f, 22f * resources.displayMetrics.density, tp)
+            canvas.drawText("DRAG EACH CORNER", 12f, 24f * resources.displayMetrics.density, labelPaint)
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            val p = scanBoxParams ?: return false
-            val wm = windowManager ?: return false
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    originX = p.x
-                    originY = p.y
-                    originWidth = p.width
-                    originHeight = p.height
-                    val zone = 38f * resources.displayMetrics.density
-                    resizeX = event.x >= width - zone
-                    resizeY = event.y >= height - zone
-                    return true
+                    downX = event.x
+                    downY = event.y
+                    var best = Float.MAX_VALUE
+                    activeCorner = -1
+                    for (i in 0..3) {
+                        val dx = event.x - px[i]
+                        val dy = event.y - py[i]
+                        val distance = dx * dx + dy * dy
+                        if (distance < best) { best = distance; activeCorner = i }
+                    }
+                    if (best > (radius * 3f) * (radius * 3f)) activeCorner = -1
+                    return activeCorner >= 0
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downX).toInt()
-                    val dy = (event.rawY - downY).toInt()
-                    val dm = resources.displayMetrics
-                    if (resizeX || resizeY) {
-                        if (resizeX) p.width = (originWidth + dx).coerceIn((140 * resources.displayMetrics.density).toInt(), (dm.widthPixels - p.x).coerceAtLeast(140))
-                        if (resizeY) p.height = (originHeight + dy).coerceIn((100 * resources.displayMetrics.density).toInt(), (dm.heightPixels - p.y).coerceAtLeast(100))
-                    } else {
-                        p.x = (originX + dx).coerceIn(0, (dm.widthPixels - p.width).coerceAtLeast(0))
-                        p.y = (originY + dy).coerceIn(0, (dm.heightPixels - p.height).coerceAtLeast(0))
-                    }
-                    try { wm.updateViewLayout(this, p) } catch (_: Exception) {}
-                    onAreaChanged(p.x, p.y, p.width, p.height)
+                    if (activeCorner < 0) return false
+                    px[activeCorner] = event.x.coerceIn(0f, width.toFloat())
+                    py[activeCorner] = event.y.coerceIn(0f, height.toFloat())
+                    publish()
                     invalidate()
                     return true
                 }
-                MotionEvent.ACTION_UP -> return true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    activeCorner = -1
+                    return true
+                }
             }
             return true
-        }
-
-        fun updateArea(x: Int, y: Int, w: Int, h: Int) {
-            onAreaChanged(x, y, w, h)
         }
     }
 
@@ -345,62 +350,60 @@ class ScreenCaptureService : Service() {
         sendResult("Screen capture active. Scanning selected area...", 0f)
     }
 
-    // Searches only the upper half, testing likely flag rectangles at several sizes.
+    // Rectifies the four user-selected screen corners into a flat flag sample.
     private fun detectFlag(bitmap: Bitmap): Match? {
         if (templates.isEmpty()) return null
-        val areaLeft = (bitmap.width * scanLeftPercent / 100f).toInt()
-        val areaTop = (bitmap.height * scanTopPercent / 100f).toInt()
-        val screenW = (bitmap.width * scanWidthPercent / 100f).toInt().coerceAtLeast(32)
-        val areaH = (bitmap.height * scanHeightPercent / 100f).toInt().coerceAtLeast(20)
-        val bestByCountry = HashMap<String, Match>()
-        val widthFractions = floatArrayOf(0.40f, 0.50f, 0.62f, 0.74f, 0.88f, 0.96f)
-        val aspectRatios = floatArrayOf(1.50f, 1.60f, 1.80f)
-
-        for (fraction in widthFractions) {
-            val boxW = (screenW * fraction).toInt().coerceAtLeast(32)
-            for (aspect in aspectRatios) {
-                val boxH = (boxW / aspect).toInt().coerceAtLeast(20)
-                if (boxH > areaH) continue
-                val stepX = (boxW / 2).coerceAtLeast(1)
-                val stepY = (boxH / 2).coerceAtLeast(1)
-                val maxX = (screenW - boxW).coerceAtLeast(0)
-                val maxY = (areaH - boxH).coerceAtLeast(0)
-                var y = 0
-                while (y <= maxY) {
-                    var x = 0
-                    while (x <= maxX) {
-                        val sampled = sampleRegion(bitmap, areaLeft + x, areaTop + y, boxW, boxH)
-                        val match = compareTemplates(sampled)
-                        val old = bestByCountry[match.template.code]
-                        if (old == null || match.score > old.score) {
-                            bestByCountry[match.template.code] = match
-                        }
-                        x += stepX
-                    }
-                    if (y == maxY) break
-                    y = (y + stepY).coerceAtMost(maxY)
-                }
-            }
-        }
-
-        val ranked = bestByCountry.values.sortedByDescending { it.score }
-        if (ranked.isEmpty()) return null
-        val first = ranked[0]
-        val second = ranked.getOrNull(1)?.score ?: 0f
-        // Require both a strong pixel match and separation from the next country.
-        return if (first.score >= 0.78f && first.score - second >= 0.04f) first else null
-    }
-
-    private fun sampleRegion(bitmap: Bitmap, left: Int, top: Int, width: Int, height: Int): IntArray {
         val sampled = IntArray(SAMPLE_W * SAMPLE_H)
         for (sy in 0 until SAMPLE_H) {
-            val y = (top + ((sy + 0.5f) * height / SAMPLE_H)).toInt().coerceIn(0, bitmap.height - 1)
+            val v = (sy + 0.5f) / SAMPLE_H
             for (sx in 0 until SAMPLE_W) {
-                val x = (left + ((sx + 0.5f) * width / SAMPLE_W)).toInt().coerceIn(0, bitmap.width - 1)
+                val u = (sx + 0.5f) / SAMPLE_W
+                val topX = quadX[0] * (1f - u) + quadX[1] * u
+                val topY = quadY[0] * (1f - u) + quadY[1] * u
+                val bottomX = quadX[3] * (1f - u) + quadX[2] * u
+                val bottomY = quadY[3] * (1f - u) + quadY[2] * u
+                val nx = topX * (1f - v) + bottomX * v
+                val ny = topY * (1f - v) + bottomY * v
+                val x = (nx * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+                val y = (ny * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
                 sampled[sy * SAMPLE_W + sx] = bitmap.getPixel(x, y)
             }
         }
-        return sampled
+        val ranked = templates.map { Match(it, compareTemplateScore(sampled, it)) }
+            .sortedByDescending { it.score }
+        val best = ranked.firstOrNull() ?: return null
+        val runnerUp = ranked.getOrNull(1)?.score ?: 0f
+        // Avoid confidently naming a country when two patterns are nearly indistinguishable.
+        return if (best.score >= 0.80f && best.score - runnerUp >= 0.025f) best else null
+    }
+
+    private fun compareTemplateScore(sampled: IntArray, template: FlagTemplate): Float {
+        var error = 0L
+        for (i in sampled.indices) {
+            val a = sampled[i]
+            val b = template.pixels[i]
+            error += kotlin.math.abs(((a shr 16) and 255) - ((b shr 16) and 255))
+            error += kotlin.math.abs(((a shr 8) and 255) - ((b shr 8) and 255))
+            error += kotlin.math.abs((a and 255) - (b and 255))
+        }
+        val raw = 1f - error.toFloat() / (sampled.size * 3f * 255f)
+        // Compare coarse row/column color structure as well as individual pixels.
+        var structureError = 0L
+        for (y in 0 until SAMPLE_H) {
+            for (x in 0 until SAMPLE_W) {
+                val i = y * SAMPLE_W + x
+                val right = y * SAMPLE_W + minOf(x + 1, SAMPLE_W - 1)
+                val down = minOf(y + 1, SAMPLE_H - 1) * SAMPLE_W + x
+                val ar = sampled[i]; val br = template.pixels[i]
+                structureError += kotlin.math.abs(((sampled[right] shr 16) and 255) - ((template.pixels[right] shr 16) and 255))
+                structureError += kotlin.math.abs(((sampled[down] shr 8) and 255) - ((template.pixels[down] shr 8) and 255))
+                // Edge differences emphasize stripe and boundary placement.
+                structureError += kotlin.math.abs((((ar shr 16) and 255) - ((sampled[right] shr 16) and 255)) -
+                    (((br shr 16) and 255) - ((template.pixels[right] shr 16) and 255)))
+            }
+        }
+        val structure = 1f - structureError.toFloat() / (SAMPLE_W * SAMPLE_H * 3f * 255f)
+        return raw * 0.72f + structure * 0.28f
     }
 
     private fun compareTemplates(sampled: IntArray): Match {
