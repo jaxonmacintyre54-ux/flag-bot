@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -52,6 +53,11 @@ class ScreenCaptureService : Service() {
     private var captureHandler: Handler? = null
     @Volatile private var processing = false
     private var frameCount = 0
+    private var hasTrackedBounds = false
+    private var trackedL = 0.18f
+    private var trackedT = 0.12f
+    private var trackedR = 0.70f
+    private var trackedB = 0.47f
     private var candidateCode: String? = null
     private var candidateCount = 0
     private var lastCandidates = ""
@@ -155,10 +161,17 @@ class ScreenCaptureService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val stopIntent = Intent(this, ScreenCaptureService::class.java).apply { action = STOP_ACTION }
+        val stopPendingIntent = PendingIntent.getService(
+            this, 42, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+        )
         return builder.setContentTitle("FlagBot is running")
-            .setContentText("Checking the upper half of your screen...")
+            .setContentText("Screen taps are available. Use Stop to close FlagBot.")
             .setSmallIcon(android.R.drawable.ic_menu_search)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_media_pause, "Stop FlagBot", stopPendingIntent)
             .build()
     }
 
@@ -173,7 +186,7 @@ class ScreenCaptureService : Service() {
         val params = WindowManager.LayoutParams(boxWidth, boxHeight + panelHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT).apply {
             gravity = android.view.Gravity.TOP or android.view.Gravity.START
@@ -308,6 +321,7 @@ class ScreenCaptureService : Service() {
         scanBoxView = null
         scanBoxParams = null
         windowManager = null
+        hasTrackedBounds = false
     }
 
     private fun startCapture(resultCode: Int, data: Intent) {
@@ -391,31 +405,62 @@ class ScreenCaptureService : Service() {
         sendResult("Screen capture active. Scanning selected area...", 0f)
     }
 
-    // Find likely flag locations across the upper screen using a multi-scale sliding scan.
+    // First pass: a small, deterministic coarse scan. Later frames stay locked
+    // to the previous location and only test nearby positions. A full rescan is
+    // used only when the tracked region no longer looks like a flag.
     private fun detectFlag(bitmap: Bitmap): Match? {
-        val widths = floatArrayOf(0.34f, 0.52f, 0.72f)
+        if (hasTrackedBounds) {
+            val offsets = arrayOf(
+                0f to 0f, -0.055f to 0f, 0.055f to 0f,
+                0f to -0.045f, 0f to 0.045f,
+                -0.055f to -0.045f, 0.055f to -0.045f,
+                -0.055f to 0.045f, 0.055f to 0.045f
+            )
+            var localBest: Match? = null
+            var localQuality = -1f
+            var chosenL = trackedL; var chosenT = trackedT
+            for ((dx, dy) in offsets) {
+                val l = (trackedL + dx).coerceIn(0f, 1f - (trackedR - trackedL))
+                val t = (trackedT + dy).coerceIn(0.04f, 0.72f - (trackedB - trackedT))
+                setQuad(l, t, trackedR - trackedL, trackedB - trackedT)
+                val match = classifyCurrentQuad(bitmap)
+                if (match != null) {
+                    val quality = match.score + (match.score - lastRunnerUpScore) * 0.45f
+                    if (quality > localQuality) {
+                        localQuality = quality; localBest = match; chosenL = l; chosenT = t
+                    }
+                }
+            }
+            if (localBest != null && localBest.score >= 0.24f) {
+                trackedL = chosenL; trackedT = chosenT
+                trackedR = chosenL + (trackedR - trackedL)
+                trackedB = chosenT + (trackedB - trackedT)
+                applyTrackedBox(bitmap)
+                return localBest
+            }
+            hasTrackedBounds = false
+        }
+
+        val widths = floatArrayOf(0.44f, 0.60f)
         var best: Match? = null
         var bestQuality = -1f
         var bestRunnerUp = 0f
-        var bestL = 0f; var bestT = 0f; var bestR = 1f; var bestB = 0.5f
+        var bestL = 0f; var bestT = 0.04f; var bestW = 0.44f; var bestH = bestW / 1.5f
         for (cropW in widths) {
             val cropH = (cropW / 1.5f).coerceAtMost(0.62f)
-            val stepX = cropW * 0.62f
-            val stepY = cropH * 0.62f
+            val stepX = cropW * 0.72f
+            val stepY = cropH * 0.72f
             var top = 0.04f
             while (top + cropH <= 0.72f) {
                 var left = 0f
                 while (left + cropW <= 1.001f) {
-                    for (i in 0..3) {
-                        quadX[i] = if (i == 0 || i == 3) left else left + cropW
-                        quadY[i] = if (i < 2) top else top + cropH
-                    }
+                    setQuad(left, top, cropW, cropH)
                     val found = classifyCurrentQuad(bitmap)
                     if (found != null) {
                         val quality = found.score + (found.score - lastRunnerUpScore) * 0.55f
                         if (quality > bestQuality) {
                             bestQuality = quality; best = found; bestRunnerUp = lastRunnerUpScore
-                            bestL = left; bestT = top; bestR = left + cropW; bestB = top + cropH
+                            bestL = left; bestT = top; bestW = cropW; bestH = cropH
                         }
                     }
                     left += stepX
@@ -423,17 +468,32 @@ class ScreenCaptureService : Service() {
                 top += stepY
             }
         }
-        if (best != null) {
+        if (best != null && best.score >= 0.24f) {
+            trackedL = bestL; trackedT = bestT
+            trackedR = bestL + bestW; trackedB = bestT + bestH
+            hasTrackedBounds = true
             lastRunnerUpScore = bestRunnerUp
-            for (i in 0..3) {
-                quadX[i] = if (i == 0 || i == 3) bestL else bestR
-                quadY[i] = if (i < 2) bestT else bestB
-            }
-            val dm = resources.displayMetrics
-            scanBoxView?.post { scanBoxView?.setAutoBounds(bestL * dm.widthPixels, bestT * dm.heightPixels,
-                bestR * dm.widthPixels, bestB * dm.heightPixels) }
+            setQuad(bestL, bestT, bestW, bestH)
+            applyTrackedBox(bitmap)
         }
         return best
+    }
+
+    private fun setQuad(left: Float, top: Float, width: Float, height: Float) {
+        quadX[0] = left; quadY[0] = top
+        quadX[1] = left + width; quadY[1] = top
+        quadX[2] = left + width; quadY[2] = top + height
+        quadX[3] = left; quadY[3] = top + height
+    }
+
+    private fun applyTrackedBox(bitmap: Bitmap) {
+        val dm = resources.displayMetrics
+        scanBoxView?.post {
+            scanBoxView?.setAutoBounds(
+                trackedL * dm.widthPixels, trackedT * dm.heightPixels,
+                trackedR * dm.widthPixels, trackedB * dm.heightPixels
+            )
+        }
     }
 
     private fun classifyCurrentQuad(bitmap: Bitmap): Match? {
