@@ -58,8 +58,7 @@ class ScreenCaptureService : Service() {
     private var trackedT = 0.12f
     private var trackedR = 0.70f
     private var trackedB = 0.47f
-    private var candidateCode: String? = null
-    private var candidateCount = 0
+    private val recentMatches = ArrayList<Match>()
     private var lastCandidates = ""
     @Volatile private var lastRunnerUpScore = 0f
     private var scanLeftPercent = 0
@@ -387,26 +386,24 @@ class ScreenCaptureService : Service() {
                     val instantMatch = result.score >= 0.72f && margin >= 0.18f
                     val earlyMatch = result.score >= 0.34f && margin >= 0.06f
                     if (earlyMatch || instantMatch) {
-                        if (candidateCode == result.label.code) {
-                            candidateCount++
+                        recentMatches.add(result)
+                        while (recentMatches.size > 3) recentMatches.removeAt(0)
+                        val sameFlag = recentMatches.filter { it.label.code == result.label.code }
+                        if (instantMatch || sameFlag.size >= 2) {
+                            val confirmed = sameFlag.lastOrNull() ?: result
+                            val averagedScore = if (sameFlag.isNotEmpty())
+                                sameFlag.map { it.score }.average().toFloat() else result.score
+                            sendResult("Flag detected: ${confirmed.label.name} (${confirmed.label.code})", averagedScore)
                         } else {
-                            candidateCode = result.label.code
-                            candidateCount = 1
-                        }
-                        if (instantMatch || candidateCount >= 2) {
-                            sendResult("Flag detected: ${result.label.name} (${result.label.code})", result.score)
-                        } else {
-                            sendResult("Checking possible flag...", result.score)
+                            sendResult("Checking possible flag across frames...", result.score)
                         }
                     } else {
-                        candidateCode = null
-                        candidateCount = 0
+                        recentMatches.clear()
                         sendResult("Scanning selected area for a flag...", result.score)
                     }
                 } else {
-                    candidateCode = null
-                    candidateCount = 0
-                    sendResult("Scanning selected area for a flag...", result?.score ?: 0f)
+                    recentMatches.clear()
+                    sendResult("Scanning selected area for a flag...", 0f)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Frame analysis failed", e)
@@ -545,6 +542,24 @@ class ScreenCaptureService : Service() {
         val maxY = ys.maxOrNull() ?: return null
         val area = (maxX - minX) * (maxY - minY)
         if (area < 0.008f || area > 0.82f) return null
+        // Reject crossed, collapsed or badly ordered corner predictions.
+        // A valid quadrilateral must keep the same cross-product sign at each turn.
+        var turnSign = 0f
+        for (i in 0..3) {
+            val j = (i + 1) % 4
+            val k = (i + 2) % 4
+            val cross = (xs[j] - xs[i]) * (ys[k] - ys[j]) -
+                (ys[j] - ys[i]) * (xs[k] - xs[j])
+            if (kotlin.math.abs(cross) < 0.00008f) return null
+            if (turnSign == 0f) turnSign = kotlin.math.sign(cross)
+            else if (kotlin.math.sign(cross) != turnSign) return null
+        }
+        for (i in 0..3) {
+            val j = (i + 1) % 4
+            val dx = xs[j] - xs[i]
+            val dy = ys[j] - ys[i]
+            if (dx * dx + dy * dy < 0.0004f) return null
+        }
 
         for (i in 0..3) {
             quadX[i] = xs[i]
