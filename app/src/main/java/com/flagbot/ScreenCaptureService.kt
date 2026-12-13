@@ -396,6 +396,7 @@ class ScreenCaptureService : Service() {
         val widths = floatArrayOf(0.34f, 0.52f, 0.72f)
         var best: Match? = null
         var bestQuality = -1f
+        var bestRunnerUp = 0f
         var bestL = 0f; var bestT = 0f; var bestR = 1f; var bestB = 0.5f
         for (cropW in widths) {
             val cropH = (cropW / 1.5f).coerceAtMost(0.62f)
@@ -413,7 +414,7 @@ class ScreenCaptureService : Service() {
                     if (found != null) {
                         val quality = found.score + (found.score - lastRunnerUpScore) * 0.55f
                         if (quality > bestQuality) {
-                            bestQuality = quality; best = found
+                            bestQuality = quality; best = found; bestRunnerUp = lastRunnerUpScore
                             bestL = left; bestT = top; bestR = left + cropW; bestB = top + cropH
                         }
                     }
@@ -423,6 +424,7 @@ class ScreenCaptureService : Service() {
             }
         }
         if (best != null) {
+            lastRunnerUpScore = bestRunnerUp
             for (i in 0..3) {
                 quadX[i] = if (i == 0 || i == 3) bestL else bestR
                 quadY[i] = if (i < 2) bestT else bestB
