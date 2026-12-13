@@ -37,8 +37,8 @@ class ScreenCaptureService : Service() {
         const val CHANNEL_ID = "flagbot_capture"
         const val STOP_ACTION = "FLAGBOT_STOP"
         private const val TAG = "FlagBot"
-        private const val SAMPLE_W = 24
-        private const val SAMPLE_H = 16
+        private const val SAMPLE_W = 48
+        private const val SAMPLE_H = 32
     }
 
     private data class FlagTemplate(val code: String, val name: String, val pixels: IntArray)
@@ -64,6 +64,7 @@ class ScreenCaptureService : Service() {
     private var windowManager: WindowManager? = null
     private var scanBoxView: ScanBoxView? = null
     private var scanBoxParams: WindowManager.LayoutParams? = null
+    private val overlayPanelHeight: Int get() = (76 * resources.displayMetrics.density).toInt()
 
     override fun onCreate() {
         super.onCreate()
@@ -165,7 +166,8 @@ class ScreenCaptureService : Service() {
         val density = resources.displayMetrics.density
         val boxWidth = (resources.displayMetrics.widthPixels * 0.82f).toInt()
         val boxHeight = (boxWidth / 1.55f).toInt().coerceAtLeast((120 * density).toInt())
-        val params = WindowManager.LayoutParams(boxWidth, boxHeight,
+        val panelHeight = overlayPanelHeight
+        val params = WindowManager.LayoutParams(boxWidth, boxHeight + panelHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -179,14 +181,14 @@ class ScreenCaptureService : Service() {
             val dm = resources.displayMetrics
             for (i in 0..3) {
                 quadX[i] = ((params.x + xs[i]) / dm.widthPixels.toFloat()).coerceIn(0f, 1f)
-                quadY[i] = ((params.y + ys[i]) / dm.heightPixels.toFloat()).coerceIn(0f, 1f)
+                quadY[i] = ((params.y + ys[i] - panelHeight) / dm.heightPixels.toFloat()).coerceIn(0f, 1f)
             }
         }
         scanBoxView = box
         scanBoxParams = params
         try {
             windowManager?.addView(box, params)
-            box.setInitialCorners(boxWidth.toFloat(), boxHeight.toFloat())
+            box.setInitialCorners(boxWidth.toFloat(), boxHeight.toFloat(), panelHeight.toFloat())
         } catch (e: Exception) {
             Log.e(TAG, "Could not show detection box", e)
             scanBoxView = null
@@ -212,17 +214,22 @@ class ScreenCaptureService : Service() {
             textSize = 13f * resources.displayMetrics.density
         }
         private val px = floatArrayOf(0f, 0f, 0f, 0f)
+        private var panelTop = 0f
+        @Volatile private var candidateLines: List<String> = listOf("1  Scanning…", "2  —", "3  —")
+        private val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(220, 12, 18, 24); style = Paint.Style.FILL }
+        private val candidatePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 13f * resources.displayMetrics.density }
         private val py = floatArrayOf(0f, 0f, 0f, 0f)
         private var activeCorner = -1
         private var downX = 0f
         private var downY = 0f
         private val radius = 15f * resources.displayMetrics.density
 
-        fun setInitialCorners(w: Float, h: Float) {
-            px[0] = 0f; py[0] = 0f
-            px[1] = w; py[1] = 0f
-            px[2] = w; py[2] = h
-            px[3] = 0f; py[3] = h
+        fun setInitialCorners(w: Float, h: Float, topInset: Float) {
+            panelTop = topInset
+            px[0] = 0f; py[0] = topInset
+            px[1] = w; py[1] = topInset
+            px[2] = w; py[2] = topInset + h
+            px[3] = 0f; py[3] = topInset + h
             publish()
             invalidate()
         }
@@ -231,8 +238,19 @@ class ScreenCaptureService : Service() {
             onCornersChanged(px.copyOf(), py.copyOf())
         }
 
+        fun setCandidates(lines: List<String>) {
+            candidateLines = lines
+            postInvalidate()
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            canvas.drawRect(0f, 0f, width.toFloat(), panelTop, panelPaint)
+            canvas.drawText("TOP FLAG MATCHES  •  SCORE, NOT PROBABILITY", 10f, 17f * resources.displayMetrics.density, candidatePaint)
+            val lineHeight = 17f * resources.displayMetrics.density
+            candidateLines.take(3).forEachIndexed { index, line ->
+                canvas.drawText(line, 10f, (34f * resources.displayMetrics.density) + index * lineHeight, candidatePaint)
+            }
             for (i in 0..3) {
                 val next = (i + 1) % 4
                 canvas.drawLine(px[i], py[i], px[next], py[next], linePaint)
@@ -260,7 +278,7 @@ class ScreenCaptureService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     if (activeCorner < 0) return false
                     px[activeCorner] = event.x.coerceIn(0f, width.toFloat())
-                    py[activeCorner] = event.y.coerceIn(0f, height.toFloat())
+                    py[activeCorner] = event.y.coerceIn(panelTop, height.toFloat())
                     publish()
                     invalidate()
                     return true
@@ -373,41 +391,75 @@ class ScreenCaptureService : Service() {
         val ranked = templates.map { Match(it, compareTemplateScore(sampled, it)) }
             .sortedByDescending { it.score }
         val best = ranked.firstOrNull() ?: return null
-        lastCandidates = ranked.take(3).joinToString(" | ") { it.template.name + " " + (it.score * 100).toInt() + "%" }
+        val topThree = ranked.take(3)
+        lastCandidates = topThree.mapIndexed { index, match ->
+            "${index + 1}. ${match.template.name}  ${(match.score * 100).toInt()}%"
+        }.joinToString(" | ")
+        val panelLines = topThree.mapIndexed { index, match ->
+            "${index + 1}. ${match.template.name}  ${(match.score * 100).toInt()}%"
+        }.toMutableList()
+        while (panelLines.size < 3) panelLines.add("${panelLines.size + 1}. —")
+        scanBoxView?.post { scanBoxView?.setCandidates(panelLines) }
         val runnerUp = ranked.getOrNull(1)?.score ?: 0f
-        return if (best.score >= 0.88f && best.score - runnerUp >= 0.045f) best else null
+        return if (best.score >= 0.82f && best.score - runnerUp >= 0.025f) best else null
     }
 
     private fun compareTemplateScore(sampled: IntArray, template: FlagTemplate): Float {
-        // Preserve actual flag colours. Compensate only for a modest global
-        // brightness/tint shift instead of removing each image's average colour.
+        // Colour error is the main signal. Estimate only a small global display shift.
         var redShift = 0
         var greenShift = 0
         var blueShift = 0
         for (i in sampled.indices) {
-            val actual = sampled[i]
-            val expected = template.pixels[i]
-            redShift += ((actual shr 16) and 0xFF) - ((expected shr 16) and 0xFF)
-            greenShift += ((actual shr 8) and 0xFF) - ((expected shr 8) and 0xFF)
-            blueShift += (actual and 0xFF) - (expected and 0xFF)
+            val a = sampled[i]
+            val b = template.pixels[i]
+            redShift += ((a shr 16) and 255) - ((b shr 16) and 255)
+            greenShift += ((a shr 8) and 255) - ((b shr 8) and 255)
+            blueShift += (a and 255) - (b and 255)
         }
         redShift = (redShift / sampled.size).coerceIn(-32, 32)
         greenShift = (greenShift / sampled.size).coerceIn(-32, 32)
         blueShift = (blueShift / sampled.size).coerceIn(-32, 32)
 
-        var error = 0L
+        var colourError = 0L
         for (i in sampled.indices) {
-            val actual = sampled[i]
-            val expected = template.pixels[i]
-            val expectedR = (((expected shr 16) and 0xFF) + redShift).coerceIn(0, 255)
-            val expectedG = (((expected shr 8) and 0xFF) + greenShift).coerceIn(0, 255)
-            val expectedB = ((expected and 0xFF) + blueShift).coerceIn(0, 255)
-            error += kotlin.math.abs(((actual shr 16) and 0xFF) - expectedR)
-            error += kotlin.math.abs(((actual shr 8) and 0xFF) - expectedG)
-            error += kotlin.math.abs((actual and 0xFF) - expectedB)
+            val a = sampled[i]
+            val b = template.pixels[i]
+            val er = (((b shr 16) and 255) + redShift).coerceIn(0, 255)
+            val eg = (((b shr 8) and 255) + greenShift).coerceIn(0, 255)
+            val eb = ((b and 255) + blueShift).coerceIn(0, 255)
+            colourError += kotlin.math.abs(((a shr 16) and 255) - er)
+            colourError += kotlin.math.abs(((a shr 8) and 255) - eg)
+            colourError += kotlin.math.abs((a and 255) - eb)
         }
-        return 1f - error.toFloat() / (sampled.size * 3f * 255f)
+        val colourScore = 1f - colourError.toFloat() / (sampled.size * 3f * 255f)
+
+        // Compare horizontal and vertical colour transitions too. This helps
+        // distinguish flags that use similar colours in different layouts.
+        var edgeError = 0L
+        var edgeCount = 0
+        for (y in 0 until SAMPLE_H) {
+            for (x in 0 until SAMPLE_W) {
+                val i = y * SAMPLE_W + x
+                if (x + 1 < SAMPLE_W) {
+                    val j = i + 1
+                    edgeError += kotlin.math.abs(channelLuma(sampled[i]) - channelLuma(sampled[j]) -
+                        channelLuma(template.pixels[i]) + channelLuma(template.pixels[j]))
+                    edgeCount++
+                }
+                if (y + 1 < SAMPLE_H) {
+                    val j = i + SAMPLE_W
+                    edgeError += kotlin.math.abs(channelLuma(sampled[i]) - channelLuma(sampled[j]) -
+                        channelLuma(template.pixels[i]) + channelLuma(template.pixels[j]))
+                    edgeCount++
+                }
+            }
+        }
+        val edgeScore = 1f - edgeError.toFloat() / (edgeCount * 255f)
+        return (colourScore * 0.78f + edgeScore * 0.22f).coerceIn(0f, 1f)
     }
+
+    private fun channelLuma(color: Int): Int =
+        (((color shr 16) and 255) * 30 + ((color shr 8) and 255) * 59 + (color and 255) * 11) / 100
     private fun compareTemplates(sampled: IntArray): Match {
         var best: Match? = null
         val count = sampled.size.toFloat()
