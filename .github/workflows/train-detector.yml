@@ -28,6 +28,14 @@ jobs:
       - name: Train four-corner detector
         run: python scripts/train_flag_detector.py
 
+      - name: Upload trained detector backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlagBot-corner-detector-model
+          path: app/src/main/assets/flag_detector.tflite
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Save trained detector
         run: |
           git config user.name "github-actions[bot]"
