@@ -1,0 +1,49 @@
+name: Save Trained FlagBot Model
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/save-trained-model.yml"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  save-model:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download the completed training APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49139921445 --repo "${GITHUB_REPOSITORY}" --name "FlagBot-AI-debug" --dir /tmp/flagbot-artifact
+          test -f /tmp/flagbot-artifact/app-debug.apk
+
+      - name: Extract the trained model assets
+        run: |
+          mkdir -p app/src/main/assets
+          unzip -p /tmp/flagbot-artifact/app-debug.apk assets/flag_model.tflite > app/src/main/assets/flag_model.tflite
+          unzip -p /tmp/flagbot-artifact/app-debug.apk assets/flag_labels.json > app/src/main/assets/flag_labels.json
+          test -s app/src/main/assets/flag_model.tflite
+          test -s app/src/main/assets/flag_labels.json
+          echo "Saved model size:"
+          wc -c app/src/main/assets/flag_model.tflite
+          echo "Saved labels size:"
+          wc -c app/src/main/assets/flag_labels.json
+
+      - name: Commit the trained model to the repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/flag_model.tflite app/src/main/assets/flag_labels.json
+          if git diff --cached --quiet; then
+            echo "Model assets are already up to date."
+          else
+            git commit -m "Save trained FlagBot AI model"
+            git push
+          fi
