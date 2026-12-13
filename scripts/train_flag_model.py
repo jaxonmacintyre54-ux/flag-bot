@@ -14,7 +14,7 @@ W, H = 96, 64  # Keep in sync with ScreenCaptureService preprocessing.
 ASSETS = "app/src/main/assets"
 os.makedirs(ASSETS, exist_ok=True)
 USER_AGENT = "FlagBot-AI-training/3.0 (educational classifier)"
-MAX_COMMONS_IMAGES = 4
+MAX_COMMONS_IMAGES = 1
 
 def download_bytes(url, timeout=25):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -175,13 +175,13 @@ for idx, originals in enumerate(class_sources):
         val_ids = set()
     for source_id, source in enumerate(originals):
         target_x, target_y = (x_val, y_val) if source_id in val_ids else (x_train, y_train)
-        count = 24 if source_id in val_ids else max(24, 100 // max(1, len(originals) - len(val_ids)))
+        count = 16 if source_id in val_ids else 32
         for _ in range(count):
             target_x.append(augment_flag(source, strong=source_id in val_ids))
             target_y.append(idx)
     if not val_ids:
         # Single-source class: reserve a separate augmented validation batch.
-        for _ in range(20):
+        for _ in range(12):
             x_val.append(augment_flag(originals[0], strong=True))
             y_val.append(idx)
     if (idx + 1) % 25 == 0:
@@ -189,11 +189,11 @@ for idx, originals in enumerate(class_sources):
 
 negative_index = len(names)
 names.append({"code": "ZZZ", "name": "No flag / other"})
-for _ in range(6000):
+for _ in range(2500):
     x_train.append(make_negative())
     y_train.append(negative_index)
 # Add a separate validation set of negatives explicitly.
-for _ in range(900):
+for _ in range(500):
     x_val.append(make_negative())
     y_val.append(negative_index)
 
@@ -209,7 +209,7 @@ print(f"Dataset: {len(x_train)} train, {len(x_val)} validation, {len(names)} cla
 
 inputs = tf.keras.Input(shape=(H, W, 3), dtype=tf.uint8)
 z = tf.keras.layers.Rescaling(1.0 / 255.0)(inputs)
-for filters, stride in ((32, 1), (48, 2), (72, 2), (112, 2), (144, 2)):
+for filters, stride in ((24, 1), (32, 2), (48, 2), (64, 2), (80, 2)):
     z = tf.keras.layers.SeparableConv2D(filters, 3, strides=stride, padding="same", use_bias=False)(z)
     z = tf.keras.layers.BatchNormalization()(z)
     z = tf.keras.layers.Activation("swish")(z)
@@ -218,21 +218,21 @@ spatial_features = tf.keras.layers.AveragePooling2D(pool_size=(2, 2), strides=(2
 spatial_features = tf.keras.layers.Flatten()(spatial_features)
 z = tf.keras.layers.Concatenate()([global_features, spatial_features])
 z = tf.keras.layers.Dropout(0.40)(z)
-z = tf.keras.layers.Dense(192, activation="swish")(z)
+z = tf.keras.layers.Dense(128, activation="swish")(z)
 z = tf.keras.layers.Dropout(0.30)(z)
 outputs = tf.keras.layers.Dense(len(names), activation="softmax")(z)
 model = tf.keras.Model(inputs, outputs)
 model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.0005),
               loss="sparse_categorical_crossentropy", metrics=["accuracy"])
 callbacks = [
-    tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=9,
+    tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=6,
         restore_best_weights=True, mode="max"),
     tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5,
-        patience=3, min_lr=0.00002, verbose=1),
+        patience=2, min_lr=0.00002, verbose=1),
     tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_best.keras",
         monitor="val_accuracy", save_best_only=True, mode="max")
 ]
-history = model.fit(x_train, y_train, batch_size=128, epochs=70,
+history = model.fit(x_train, y_train, batch_size=128, epochs=40,
                     validation_data=(x_val, y_val), shuffle=True,
                     callbacks=callbacks, verbose=2)
 best_val = max(history.history.get("val_accuracy", [0.0]))
