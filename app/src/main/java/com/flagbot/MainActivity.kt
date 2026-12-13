@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.SeekBar
 
 class MainActivity : Activity() {
     private lateinit var resultText: TextView
@@ -22,6 +23,10 @@ class MainActivity : Activity() {
     private lateinit var projectionManager: MediaProjectionManager
     private var receiverRegistered = false
     private var lastCopiedFlag: String? = null
+    private var scanLeft = 0
+    private var scanTop = 0
+    private var scanWidth = 100
+    private var scanHeight = 50
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -108,6 +113,30 @@ class MainActivity : Activity() {
         layout.addView(subtitle)
         layout.addView(statusText)
         layout.addView(resultText)
+
+        fun addScanControl(label: String, initial: Int, onChanged: (Int) -> Unit) {
+            val controlLabel = makeText(label + ": " + initial + "%", 14f)
+            layout.addView(controlLabel)
+            val seek = SeekBar(this).apply {
+                max = 100
+                progress = initial
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        controlLabel.text = label + ": " + progress + "%"
+                        onChanged(progress)
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            }
+            layout.addView(seek)
+        }
+
+        layout.addView(makeText("Detection area", 20f))
+        addScanControl("Move left / right", scanLeft) { scanLeft = it.coerceIn(0, 80) }
+        addScanControl("Move up / down", scanTop) { scanTop = it.coerceIn(0, 80) }
+        addScanControl("Area width", scanWidth) { scanWidth = it.coerceIn(20, 100 - scanLeft) }
+        addScanControl("Area height", scanHeight) { scanHeight = it.coerceIn(20, 100 - scanTop) }
         layout.addView(startButton)
         layout.addView(stopButton)
         setContentView(layout)
@@ -149,6 +178,10 @@ class MainActivity : Activity() {
             action = ScreenCaptureService.START_ACTION
             putExtra("resultCode", resultCode)
             putExtra("data", data)
+            putExtra("scanLeft", scanLeft)
+            putExtra("scanTop", scanTop)
+            putExtra("scanWidth", scanWidth)
+            putExtra("scanHeight", scanHeight)
         }
 
         try {
