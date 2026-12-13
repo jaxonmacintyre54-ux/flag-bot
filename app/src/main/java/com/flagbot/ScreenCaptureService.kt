@@ -37,8 +37,8 @@ class ScreenCaptureService : Service() {
         const val CHANNEL_ID = "flagbot_capture"
         const val STOP_ACTION = "FLAGBOT_STOP"
         private const val TAG = "FlagBot"
-        private const val SAMPLE_W = 16
-        private const val SAMPLE_H = 10
+        private const val SAMPLE_W = 24
+        private const val SAMPLE_H = 16
     }
 
     private data class FlagTemplate(val code: String, val name: String, val pixels: IntArray)
@@ -160,15 +160,16 @@ class ScreenCaptureService : Service() {
         if (scanBoxView != null) return
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
-        val size = (220 * density).toInt()
-        val params = WindowManager.LayoutParams(size, size,
+        val boxWidth = (resources.displayMetrics.widthPixels * 0.82f).toInt()
+        val boxHeight = (resources.displayMetrics.heightPixels * 0.36f).toInt()
+        val params = WindowManager.LayoutParams(boxWidth, boxHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT).apply {
             gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            x = (resources.displayMetrics.widthPixels - size) / 2
+            x = (resources.displayMetrics.widthPixels - boxWidth) / 2
             y = (160 * density).toInt()
         }
         val box = ScanBoxView(this) { x, y, w, h ->
@@ -205,15 +206,19 @@ class ScreenCaptureService : Service() {
         private var downY = 0f
         private var originX = 0
         private var originY = 0
-        private var originSize = 0
-        private var resizing = false
+        private var originWidth = 0
+        private var originHeight = 0
+        private var resizeX = false
+        private var resizeY = false
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val inset = border.strokeWidth
             canvas.drawRect(inset, inset, width - inset, height - inset, border)
-            val hs = 24f * resources.displayMetrics.density
-            canvas.drawRect(width - hs, height - hs, width.toFloat(), height.toFloat(), handle)
+            val hs = 26f * resources.displayMetrics.density
+            canvas.drawRect(width - hs, 0f, width.toFloat(), height.toFloat(), handle)
+            canvas.drawRect(0f, height - hs, width.toFloat(), height.toFloat(), handle)
+            canvas.drawRect(width - hs, height - hs, width.toFloat(), height.toFloat(), border)
             val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 textSize = 13f * resources.displayMetrics.density
@@ -230,21 +235,20 @@ class ScreenCaptureService : Service() {
                     downY = event.rawY
                     originX = p.x
                     originY = p.y
-                    originSize = p.width
-                    val zone = 42f * resources.displayMetrics.density
-                    resizing = event.x >= width - zone && event.y >= height - zone
+                    originWidth = p.width
+                    originHeight = p.height
+                    val zone = 38f * resources.displayMetrics.density
+                    resizeX = event.x >= width - zone
+                    resizeY = event.y >= height - zone
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downX).toInt()
                     val dy = (event.rawY - downY).toInt()
                     val dm = resources.displayMetrics
-                    if (resizing) {
-                        val newSize = (originSize + maxOf(dx, dy)).coerceIn(
-                            (110 * resources.displayMetrics.density).toInt(),
-                            minOf(dm.widthPixels, dm.heightPixels))
-                        p.width = newSize
-                        p.height = newSize
+                    if (resizeX || resizeY) {
+                        if (resizeX) p.width = (originWidth + dx).coerceIn((140 * resources.displayMetrics.density).toInt(), (dm.widthPixels - p.x).coerceAtLeast(140))
+                        if (resizeY) p.height = (originHeight + dy).coerceIn((100 * resources.displayMetrics.density).toInt(), (dm.heightPixels - p.y).coerceAtLeast(100))
                     } else {
                         p.x = (originX + dx).coerceIn(0, (dm.widthPixels - p.width).coerceAtLeast(0))
                         p.y = (originY + dy).coerceIn(0, (dm.heightPixels - p.height).coerceAtLeast(0))
