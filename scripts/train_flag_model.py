@@ -3,7 +3,7 @@
 import io, json, os, random, urllib.request
 import numpy as np
 import pycountry
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 import tensorflow as tf
 
 random.seed(17)
@@ -54,6 +54,33 @@ for idx, im in enumerate(images):
     for _ in range(28):
         x.append(augment(im))
         y.append(idx)
+# Add a dedicated non-flag class so ordinary TikTok screens do not have
+# to be forced into one of the country labels.
+negative_index = len(names)
+names.append({"code": "ZZZ", "name": "No flag / other"})
+for _ in range(900):
+    bg = tuple(random.randint(15, 235) for _ in range(3))
+    im = Image.new("RGB", (W, H), bg)
+    draw = ImageDraw.Draw(im)
+    # Random gradients, cards, text-like bars, circles and irregular blocks
+    # provide synthetic examples of screen content that is not a flag.
+    for _shape in range(random.randint(4, 15)):
+        x0, y0 = random.randrange(W), random.randrange(H)
+        x1 = min(W, x0 + random.randint(3, 55))
+        y1 = min(H, y0 + random.randint(2, 28))
+        color = tuple(random.randint(0, 255) for _ in range(3))
+        kind = random.choice(["rect", "ellipse", "line"])
+        if kind == "rect":
+            draw.rectangle((x0, y0, x1, y1), fill=color)
+        elif kind == "ellipse":
+            draw.ellipse((x0, y0, x1, y1), fill=color)
+        else:
+            draw.line((x0, y0, x1, y1), fill=color, width=random.randint(1, 5))
+    if random.random() < 0.35:
+        im = im.filter(ImageFilter.GaussianBlur(random.uniform(0.3, 1.8)))
+    x.append(np.asarray(im, dtype=np.float32) / 255.0)
+    y.append(negative_index)
+
 x = np.asarray(x, dtype=np.float32)
 y = np.asarray(y, dtype=np.int32)
 order = np.random.permutation(len(x))
