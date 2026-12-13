@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Train FlagBot with source-image-separated validation and diverse flag photos."""
-import io, json, os, random, urllib.parse, urllib.request
+import io, json, os, random, time, urllib.error, urllib.parse, urllib.request
 import numpy as np
 import pycountry
 import tensorflow as tf
@@ -15,6 +15,7 @@ ASSETS = "app/src/main/assets"
 os.makedirs(ASSETS, exist_ok=True)
 USER_AGENT = "FlagBot-AI-training/3.0 (educational classifier)"
 MAX_COMMONS_IMAGES = 1
+COMMONS_RATE_LIMITED = False
 
 def download_bytes(url, timeout=25):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -29,7 +30,10 @@ def load_rgb(raw):
     return im.copy()
 
 def commons_flag_images(country):
-    """Find distinct Commons flag files; FlagCDN remains the canonical fallback."""
+    """Fetch one extra Commons image, stopping further requests after HTTP 429."""
+    global COMMONS_RATE_LIMITED
+    if COMMONS_RATE_LIMITED:
+        return []
     params = urllib.parse.urlencode({
         "action": "query", "generator": "search",
         "gsrsearch": f'filetype:bitmap "flag of {country.name}"',
@@ -40,6 +44,13 @@ def commons_flag_images(country):
     api = "https://commons.wikimedia.org/w/api.php?" + params
     try:
         data = json.loads(download_bytes(api, timeout=20))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            COMMONS_RATE_LIMITED = True
+            print("Commons rate limit reached (HTTP 429). Disabling further Commons requests; continuing with FlagCDN images for all remaining countries.", flush=True)
+        else:
+            print(f"Commons search unavailable for {country.alpha_2}: HTTP {exc.code}", flush=True)
+        return []
     except Exception as exc:
         print(f"Commons search unavailable for {country.alpha_2}: {exc}", flush=True)
         return []
