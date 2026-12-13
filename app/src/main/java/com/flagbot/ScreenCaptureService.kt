@@ -153,7 +153,7 @@ class ScreenCaptureService : Service() {
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             frameCount++
             if (frameCount == 1) sendResult("Screen capture working. Preparing flag scan...", 0f)
-            if (processing || frameCount % 12 != 0) {
+            if (processing || frameCount % 10 != 0) {
                 image.close()
                 return@setOnImageAvailableListener
             }
@@ -202,8 +202,8 @@ class ScreenCaptureService : Service() {
         val screenW = bitmap.width
         val topH = (bitmap.height / 2).coerceAtLeast(1)
         val bestByCountry = HashMap<String, Match>()
-        val widthFractions = floatArrayOf(0.42f, 0.60f, 0.78f, 0.94f)
-        val aspectRatios = floatArrayOf(1.50f, 1.80f, 1.00f)
+        val widthFractions = floatArrayOf(0.40f, 0.50f, 0.62f, 0.74f, 0.88f, 0.96f)
+        val aspectRatios = floatArrayOf(1.50f, 1.60f, 1.80f)
 
         for (fraction in widthFractions) {
             val boxW = (screenW * fraction).toInt().coerceAtLeast(32)
@@ -254,17 +254,39 @@ class ScreenCaptureService : Service() {
 
     private fun compareTemplates(sampled: IntArray): Match {
         var best: Match? = null
+        val count = sampled.size.toFloat()
+
         for (template in templates) {
+            // Estimate a small per-channel brightness/colour shift before comparing.
+            // This helps when a screen recording or display changes the flag's colours.
+            var redShift = 0
+            var greenShift = 0
+            var blueShift = 0
+            for (i in sampled.indices) {
+                val actual = sampled[i]
+                val expected = template.pixels[i]
+                redShift += ((actual shr 16) and 0xFF) - ((expected shr 16) and 0xFF)
+                greenShift += ((actual shr 8) and 0xFF) - ((expected shr 8) and 0xFF)
+                blueShift += (actual and 0xFF) - (expected and 0xFF)
+            }
+            redShift = (redShift / sampled.size).coerceIn(-48, 48)
+            greenShift = (greenShift / sampled.size).coerceIn(-48, 48)
+            blueShift = (blueShift / sampled.size).coerceIn(-48, 48)
+
             var error = 0L
             for (i in sampled.indices) {
-                val a = sampled[i]
-                val b = template.pixels[i]
-                error += kotlin.math.abs(Color.red(a) - Color.red(b))
-                error += kotlin.math.abs(Color.green(a) - Color.green(b))
-                error += kotlin.math.abs(Color.blue(a) - Color.blue(b))
+                val actual = sampled[i]
+                val expected = template.pixels[i]
+                val expectedR = (((expected shr 16) and 0xFF) + redShift).coerceIn(0, 255)
+                val expectedG = (((expected shr 8) and 0xFF) + greenShift).coerceIn(0, 255)
+                val expectedB = ((expected and 0xFF) + blueShift).coerceIn(0, 255)
+                error += kotlin.math.abs(((actual shr 16) and 0xFF) - expectedR)
+                error += kotlin.math.abs(((actual shr 8) and 0xFF) - expectedG)
+                error += kotlin.math.abs((actual and 0xFF) - expectedB)
             }
-            val score = 1f - error.toFloat() / (sampled.size * 3f * 255f)
-            if (best == null || score > best!!.score) best = Match(template, score)
+
+            val score = 1f - error.toFloat() / (count * 3f * 255f)
+            if (best == null || score > best.score) best = Match(template, score)
         }
         return best!!
     }
