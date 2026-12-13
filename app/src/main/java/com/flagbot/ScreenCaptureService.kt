@@ -70,6 +70,9 @@ class ScreenCaptureService : Service() {
     private val quadY = floatArrayOf(0f, 0f, 1f, 1f)
     private var labels: List<FlagLabel> = emptyList()
     private var model: Interpreter? = null
+    private var detector: Interpreter? = null
+    private var detectorInput: ByteBuffer? = null
+    private var detectorOutput: Array<FloatArray>? = null
     private var modelInput: ByteBuffer? = null
     private var modelOutput: Array<FloatArray>? = null
     private var windowManager: WindowManager? = null
@@ -81,6 +84,23 @@ class ScreenCaptureService : Service() {
         super.onCreate()
         createNotificationChannel()
         loadFlagModel()
+        loadCornerDetector()
+    }
+
+    private fun loadCornerDetector() {
+        try {
+            val bytes = assets.open("flag_detector.tflite").use { it.readBytes() }
+            val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
+            buffer.put(bytes)
+            buffer.rewind()
+            detector = Interpreter(buffer, Interpreter.Options().apply { setNumThreads(2) })
+            detectorInput = ByteBuffer.allocateDirect(160 * 160 * 3 * 4).order(ByteOrder.nativeOrder())
+            detectorOutput = arrayOf(FloatArray(9))
+            Log.i(TAG, "Loaded four-corner flag detector")
+        } catch (e: Exception) {
+            Log.w(TAG, "Corner detector is not installed yet; using existing scan", e)
+            detector = null
+        }
     }
 
     private fun loadFlagModel() {
@@ -259,6 +279,14 @@ class ScreenCaptureService : Service() {
             postInvalidate()
         }
 
+        fun setAutoQuad(xs: FloatArray, ys: FloatArray) {
+            for (i in 0..3) {
+                px[i] = (xs[i] * resources.displayMetrics.widthPixels).coerceIn(0f, width.toFloat())
+                py[i] = (ys[i] * resources.displayMetrics.heightPixels).coerceIn(panelTop, height.toFloat())
+            }
+            publish(); invalidate()
+        }
+
         fun setAutoBounds(l: Float, t: Float, r: Float, b: Float) {
             px[0] = l.coerceIn(0f, width.toFloat()); py[0] = t.coerceIn(panelTop, height.toFloat())
             px[1] = r.coerceIn(0f, width.toFloat()); py[1] = t.coerceIn(panelTop, height.toFloat())
@@ -409,6 +437,7 @@ class ScreenCaptureService : Service() {
     // to the previous location and only test nearby positions. A full rescan is
     // used only when the tracked region no longer looks like a flag.
     private fun detectFlag(bitmap: Bitmap): Match? {
+        detectWithCornerModel(bitmap)?.let { return it }
         if (hasTrackedBounds) {
             val offsets = arrayOf(
                 0f to 0f, -0.055f to 0f, 0.055f to 0f,
@@ -483,6 +512,56 @@ class ScreenCaptureService : Service() {
             applyTrackedBox(bitmap)
         }
         return best
+    }
+
+    // Predicts the four flag corners directly from a downscaled full-screen frame.
+    // The existing country classifier then examines only the detected quadrilateral.
+    private fun detectWithCornerModel(bitmap: Bitmap): Match? {
+        val net = detector ?: return null
+        val input = detectorInput ?: return null
+        val output = detectorOutput ?: return null
+        input.rewind()
+        for (y in 0 until 160) {
+            val sy = ((y + 0.5f) * bitmap.height / 160f).toInt().coerceIn(0, bitmap.height - 1)
+            for (x in 0 until 160) {
+                val sx = ((x + 0.5f) * bitmap.width / 160f).toInt().coerceIn(0, bitmap.width - 1)
+                val color = bitmap.getPixel(sx, sy)
+                input.putFloat(((color shr 16) and 255) / 255f)
+                input.putFloat(((color shr 8) and 255) / 255f)
+                input.putFloat((color and 255) / 255f)
+            }
+        }
+        input.rewind()
+        net.run(input, output)
+        val p = output[0]
+        val confidence = p[8]
+        if (confidence < 0.58f) return null
+        val xs = FloatArray(4) { p[it * 2].coerceIn(0f, 1f) }
+        val ys = FloatArray(4) { p[it * 2 + 1].coerceIn(0f, 1f) }
+        if ((0..3).any { xs[it] < 0.01f || xs[it] > 0.99f || ys[it] < 0.01f || ys[it] > 0.99f }) return null
+        val minX = xs.minOrNull() ?: return null
+        val maxX = xs.maxOrNull() ?: return null
+        val minY = ys.minOrNull() ?: return null
+        val maxY = ys.maxOrNull() ?: return null
+        val area = (maxX - minX) * (maxY - minY)
+        if (area < 0.008f || area > 0.82f) return null
+
+        for (i in 0..3) {
+            quadX[i] = xs[i]
+            quadY[i] = ys[i]
+        }
+        val match = classifyCurrentQuad(bitmap) ?: return null
+        trackedL = minX; trackedT = minY; trackedR = maxX; trackedB = maxY
+        hasTrackedBounds = true
+        applyTrackedQuad()
+        return match
+    }
+
+    private fun applyTrackedQuad() {
+        val xs = quadX.copyOf()
+        val ys = quadY.copyOf()
+        val dm = resources.displayMetrics
+        scanBoxView?.post { scanBoxView?.setAutoQuad(xs, ys) }
     }
 
     private fun setQuad(left: Float, top: Float, width: Float, height: Float) {
@@ -588,6 +667,8 @@ class ScreenCaptureService : Service() {
         projection = null
         try { model?.close() } catch (_: Exception) {}
         model = null
+        try { detector?.close() } catch (_: Exception) {}
+        detector = null
         try { captureThread?.quitSafely() } catch (_: Exception) {}
         captureThread = null
         captureHandler = null
