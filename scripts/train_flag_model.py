@@ -22,7 +22,7 @@ for country in pycountry.countries:
         with urllib.request.urlopen(req, timeout=20) as response:
             raw = response.read()
         im = Image.open(io.BytesIO(raw)).convert("RGB")
-        im = ImageOps.fit(im, (W, H), method=Image.Resampling.LANCZOS)
+        im = im.resize((W, H), Image.Resampling.LANCZOS)
         images.append(im)
         names.append({"code": country.alpha_2.upper(), "name": country.name})
     except Exception as exc:
