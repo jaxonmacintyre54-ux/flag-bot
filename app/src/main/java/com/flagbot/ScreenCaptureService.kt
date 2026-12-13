@@ -48,6 +48,10 @@ class ScreenCaptureService : Service() {
     private var frameCount = 0
     private var candidateCode: String? = null
     private var candidateCount = 0
+    private var scanLeftPercent = 0
+    private var scanTopPercent = 0
+    private var scanWidthPercent = 100
+    private var scanHeightPercent = 50
     private var templates: List<FlagTemplate> = emptyList()
 
     override fun onCreate() {
@@ -115,6 +119,10 @@ class ScreenCaptureService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            scanLeftPercent = intent.getIntExtra("scanLeft", 0).coerceIn(0, 80)
+            scanTopPercent = intent.getIntExtra("scanTop", 0).coerceIn(0, 80)
+            scanWidthPercent = intent.getIntExtra("scanWidth", 100).coerceIn(20, 100 - scanLeftPercent)
+            scanHeightPercent = intent.getIntExtra("scanHeight", 50).coerceIn(20, 100 - scanTopPercent)
             startCapture(resultCode, data)
         } catch (e: Exception) {
             Log.e(TAG, "Capture startup failed", e)
@@ -181,7 +189,7 @@ class ScreenCaptureService : Service() {
                 } else {
                     candidateCode = null
                     candidateCount = 0
-                    sendResult("Scanning the upper half for a flag...", result?.score ?: 0f)
+                    sendResult("Scanning selected area for a flag...", result?.score ?: 0f)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Frame analysis failed", e)
@@ -205,14 +213,16 @@ class ScreenCaptureService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader!!.surface, null, captureHandler
         ) ?: throw IllegalStateException("Virtual display creation failed")
-        sendResult("Screen capture active. Scanning upper half...", 0f)
+        sendResult("Screen capture active. Scanning selected area...", 0f)
     }
 
     // Searches only the upper half, testing likely flag rectangles at several sizes.
     private fun detectFlag(bitmap: Bitmap): Match? {
         if (templates.isEmpty()) return null
-        val screenW = bitmap.width
-        val topH = (bitmap.height / 2).coerceAtLeast(1)
+        val areaLeft = (bitmap.width * scanLeftPercent / 100f).toInt()
+        val areaTop = (bitmap.height * scanTopPercent / 100f).toInt()
+        val screenW = (bitmap.width * scanWidthPercent / 100f).toInt().coerceAtLeast(32)
+        val areaH = (bitmap.height * scanHeightPercent / 100f).toInt().coerceAtLeast(20)
         val bestByCountry = HashMap<String, Match>()
         val widthFractions = floatArrayOf(0.40f, 0.50f, 0.62f, 0.74f, 0.88f, 0.96f)
         val aspectRatios = floatArrayOf(1.50f, 1.60f, 1.80f)
@@ -221,16 +231,16 @@ class ScreenCaptureService : Service() {
             val boxW = (screenW * fraction).toInt().coerceAtLeast(32)
             for (aspect in aspectRatios) {
                 val boxH = (boxW / aspect).toInt().coerceAtLeast(20)
-                if (boxH > topH) continue
+                if (boxH > areaH) continue
                 val stepX = (boxW / 2).coerceAtLeast(1)
                 val stepY = (boxH / 2).coerceAtLeast(1)
                 val maxX = (screenW - boxW).coerceAtLeast(0)
-                val maxY = (topH - boxH).coerceAtLeast(0)
+                val maxY = (areaH - boxH).coerceAtLeast(0)
                 var y = 0
                 while (y <= maxY) {
                     var x = 0
                     while (x <= maxX) {
-                        val sampled = sampleRegion(bitmap, x, y, boxW, boxH)
+                        val sampled = sampleRegion(bitmap, areaLeft + x, areaTop + y, boxW, boxH)
                         val match = compareTemplates(sampled)
                         val old = bestByCountry[match.template.code]
                         if (old == null || match.score > old.score) {
