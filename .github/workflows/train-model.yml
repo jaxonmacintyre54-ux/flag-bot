@@ -1,4 +1,5 @@
 name: Train FlagBot AI
+# Uses source-image-separated validation and saves a model backup before pushing.
 
 on:
   workflow_dispatch:
