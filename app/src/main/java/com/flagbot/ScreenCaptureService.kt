@@ -96,7 +96,7 @@ class ScreenCaptureService : Service() {
             buffer.put(bytes)
             buffer.rewind()
             model = Interpreter(buffer, Interpreter.Options().apply { setNumThreads(3) })
-            modelInput = ByteBuffer.allocateDirect(MODEL_H * MODEL_W * 3 * 4).order(ByteOrder.nativeOrder())
+            modelInput = ByteBuffer.allocateDirect(MODEL_H * MODEL_W * 3).order(ByteOrder.nativeOrder())
             modelOutput = arrayOf(FloatArray(labels.size))
             Log.i(TAG, "Loaded TFLite flag model: \${labels.size} classes")
         } catch (e: Exception) {
@@ -443,31 +443,35 @@ class ScreenCaptureService : Service() {
             hasTrackedBounds = false
         }
 
-        val widths = floatArrayOf(0.44f, 0.60f)
+        val widths = floatArrayOf(0.34f, 0.50f, 0.66f)
+        val aspectRatios = floatArrayOf(1.0f, 1.5f, 2.0f)
         var best: Match? = null
         var bestQuality = -1f
         var bestRunnerUp = 0f
-        var bestL = 0f; var bestT = 0.04f; var bestW = 0.44f; var bestH = bestW / 1.5f
+        var bestL = 0f; var bestT = 0.04f; var bestW = 0.50f; var bestH = bestW / 1.5f
         for (cropW in widths) {
-            val cropH = (cropW / 1.5f).coerceAtMost(0.62f)
-            val stepX = cropW * 0.72f
-            val stepY = cropH * 0.72f
-            var top = 0.04f
-            while (top + cropH <= 0.72f) {
-                var left = 0f
-                while (left + cropW <= 1.001f) {
-                    setQuad(left, top, cropW, cropH)
-                    val found = classifyCurrentQuad(bitmap)
-                    if (found != null) {
-                        val quality = found.score + (found.score - lastRunnerUpScore) * 0.55f
-                        if (quality > bestQuality) {
-                            bestQuality = quality; best = found; bestRunnerUp = lastRunnerUpScore
-                            bestL = left; bestT = top; bestW = cropW; bestH = cropH
+            for (aspect in aspectRatios) {
+                val cropH = (cropW / aspect).coerceAtMost(0.68f)
+                if (cropH <= 0f || cropW > 1f) continue
+                val stepX = (cropW * 0.82f).coerceAtLeast(0.16f)
+                val stepY = (cropH * 0.82f).coerceAtLeast(0.12f)
+                var top = 0.025f
+                while (top + cropH <= 0.84f) {
+                    var left = 0f
+                    while (left + cropW <= 1.001f) {
+                        setQuad(left, top, cropW, cropH)
+                        val found = classifyCurrentQuad(bitmap)
+                        if (found != null) {
+                            val quality = found.score + (found.score - lastRunnerUpScore) * 0.55f
+                            if (quality > bestQuality) {
+                                bestQuality = quality; best = found; bestRunnerUp = lastRunnerUpScore
+                                bestL = left; bestT = top; bestW = cropW; bestH = cropH
+                            }
                         }
+                        left += stepX
                     }
-                    left += stepX
+                    top += stepY
                 }
-                top += stepY
             }
         }
         if (best != null && best.score >= 0.24f) {
@@ -515,9 +519,9 @@ class ScreenCaptureService : Service() {
                 val ny = ty * (1f-v) + by * v
                 val color = bitmap.getPixel((nx * bitmap.width).toInt().coerceIn(0, bitmap.width-1),
                     (ny * bitmap.height).toInt().coerceIn(0, bitmap.height-1))
-                input.putFloat(((color shr 16) and 255) / 255f)
-                input.putFloat(((color shr 8) and 255) / 255f)
-                input.putFloat((color and 255) / 255f)
+                input.put(((color shr 16) and 255).toByte())
+                input.put(((color shr 8) and 255).toByte())
+                input.put((color and 255).toByte())
             }
         }
         input.rewind()
