@@ -1,4 +1,4 @@
-name: Build FlagBot
+name: Build FlagBot # offline TensorFlow Lite classifier
 
 on:
   workflow_dispatch:
