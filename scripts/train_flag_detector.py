@@ -39,8 +39,17 @@ def sample():
         color=tuple(random.randint(0,255) for _ in range(3))
         cv2.rectangle(bg,(x1,y1),(x2,y2),color,-1)
     target=np.zeros(9,dtype=np.float32)
-    if random.random()<0.18:
-        if random.random()<0.6: bg=cv2.GaussianBlur(bg,(5,5),random.uniform(.2,2))
+    # Hard negatives include stripe-like UI, icons and panels that are not flags.
+    if random.random()<0.32:
+        for _ in range(random.randint(1,5)):
+            x1=random.randrange(SIDE); y1=random.randrange(SIDE)
+            x2=min(SIDE,x1+random.randint(8,145)); y2=min(SIDE,y1+random.randint(4,100))
+            color=tuple(random.randint(0,255) for _ in range(3))
+            if random.random()<0.5:
+                cv2.rectangle(bg,(x1,y1),(x2,y2),color,-1)
+            else:
+                cv2.circle(bg,(x1,y1),random.randint(3,35),color,-1)
+        if random.random()<0.65: bg=cv2.GaussianBlur(bg,(5,5),random.uniform(.2,2.8))
         return bg,target
 
     flag=random.choice(FLAGS)
@@ -63,7 +72,16 @@ def sample():
     warped=cv2.warpPerspective(src,matrix,(SIDE,SIDE))
     mask=cv2.warpPerspective(np.full((fh,fw),255,dtype=np.uint8),matrix,(SIDE,SIDE))
     bg[mask>0]=warped[mask>0]
+    # Simulate compression, motion blur, uneven lighting and mild folds.
     if random.random()<.30: bg=cv2.GaussianBlur(bg,(5,5),random.uniform(.3,2.5))
+    if random.random()<.22:
+        k=random.choice((3,5,7))
+        bg=cv2.blur(bg,(k,1) if random.random()<.5 else (1,k))
+    if random.random()<.28:
+        shade=np.linspace(random.uniform(.65,.95),random.uniform(1.05,1.35),SIDE,dtype=np.float32)
+        if random.random()<.5: shade=shade[:,None]
+        else: shade=shade[None,:]
+        bg=np.clip(bg.astype(np.float32)*shade[...,None],0,255).astype(np.uint8)
     if random.random()<.55:
         bg=np.clip(bg.astype(np.float32)*random.uniform(.55,1.4)+random.uniform(-20,20),0,255).astype(np.uint8)
     target[:8]=(dst.reshape(-1)/(SIDE-1)).astype(np.float32)
@@ -91,8 +109,10 @@ for filters,stride in ((16,2),(24,2),(32,2),(48,2),(64,2)):
     x=tf.keras.layers.SeparableConv2D(filters,3,strides=stride,padding="same",use_bias=False)(x)
     x=tf.keras.layers.BatchNormalization()(x)
     x=tf.keras.layers.Activation("swish")(x)
-x=tf.keras.layers.GlobalAveragePooling2D()(x)
-x=tf.keras.layers.Dense(128,activation="swish")(x)
+# Keep the 5x5 spatial feature map: corner coordinates depend on where
+# edges and flag structure occur, so global average pooling loses vital location.
+x=tf.keras.layers.Flatten()(x)
+x=tf.keras.layers.Dense(160,activation="swish")(x)
 x=tf.keras.layers.Dropout(.15)(x)
 outputs=tf.keras.layers.Dense(9,activation="sigmoid")(x)
 model=tf.keras.Model(inputs,outputs)
@@ -102,8 +122,8 @@ callbacks=[
  tf.keras.callbacks.EarlyStopping(monitor="val_loss",patience=4,restore_best_weights=True),
  tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss",factor=.5,patience=2,min_lr=.00008)
 ]
-print("Training lightweight four-corner detector (synthetic screen examples)...",flush=True)
-model.fit(Samples(100),validation_data=Samples(20),epochs=18,callbacks=callbacks,verbose=2)
+print("Training spatial four-corner detector with hard negatives and screen distortions...",flush=True)
+model.fit(Samples(120),validation_data=Samples(24),epochs=24,callbacks=callbacks,verbose=2)
 converter=tf.lite.TFLiteConverter.from_keras_model(model)
 converter.optimizations=[tf.lite.Optimize.DEFAULT]
 blob=converter.convert()
