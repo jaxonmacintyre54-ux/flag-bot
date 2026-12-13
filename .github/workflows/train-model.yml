@@ -2,6 +2,11 @@ name: Train FlagBot AI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/train-model.yml'
+      - 'scripts/train_flag_model.py'
 
 permissions:
   contents: write
