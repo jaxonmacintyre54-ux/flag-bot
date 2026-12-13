@@ -331,14 +331,14 @@ class ScreenCaptureService : Service() {
                 image.close()
                 val result = detectFlag(bitmap!!)
                 if (result != null && result.score >= 0.45f && result.score - lastRunnerUpScore >= 0.08f) {
-                    if (candidateCode == result.template.code) {
+                    if (candidateCode == result.label.code) {
                         candidateCount++
                     } else {
-                        candidateCode = result.template.code
+                        candidateCode = result.label.code
                         candidateCount = 1
                     }
                     if (candidateCount >= 2) {
-                        sendResult("Flag detected: ${result.template.name} (${result.template.code})", result.score)
+                        sendResult("Flag detected: ${result.label.name} (${result.label.code})", result.score)
                     } else {
                         sendResult("Checking possible flag...", result.score)
                     }
