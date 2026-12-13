@@ -140,7 +140,13 @@ for filters, stride in ((32, 1), (48, 2), (72, 2), (112, 2), (144, 2)):
         padding="same", use_bias=False)(z)
     z = tf.keras.layers.BatchNormalization()(z)
     z = tf.keras.layers.Activation("swish")(z)
-z = tf.keras.layers.GlobalAveragePooling2D()(z)
+# Preserve both whole-flag features and the rough location of each
+# visual pattern. The 2x3 spatial grid helps distinguish, for example,
+# stripes above an emblem from the same colors in a different arrangement.
+global_features = tf.keras.layers.GlobalAveragePooling2D()(z)
+spatial_features = tf.keras.layers.AveragePooling2D(pool_size=(2, 2), strides=(2, 2), padding="valid")(z)
+spatial_features = tf.keras.layers.Flatten()(spatial_features)
+z = tf.keras.layers.Concatenate()([global_features, spatial_features])
 z = tf.keras.layers.Dropout(0.35)(z)
 z = tf.keras.layers.Dense(192, activation="swish")(z)
 z = tf.keras.layers.Dropout(0.25)(z)
