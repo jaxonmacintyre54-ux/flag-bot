@@ -53,6 +53,8 @@ class ScreenCaptureService : Service() {
     private var captureHandler: Handler? = null
     @Volatile private var processing = false
     private var frameCount = 0
+    private var lastSentResult = ""
+    private var lastSentAtMs = 0L
     private var hasTrackedBounds = false
     private var trackedL = 0.18f
     private var trackedT = 0.12f
@@ -64,7 +66,7 @@ class ScreenCaptureService : Service() {
     private var scanLeftPercent = 0
     private var scanTopPercent = 0
     private var scanWidthPercent = 100
-    private var scanHeightPercent = 50
+    private var scanHeightPercent = 100
     private val quadX = floatArrayOf(0f, 1f, 1f, 0f)
     private val quadY = floatArrayOf(0f, 0f, 1f, 1f)
     private var labels: List<FlagLabel> = emptyList()
@@ -162,7 +164,7 @@ class ScreenCaptureService : Service() {
             scanLeftPercent = intent.getIntExtra("scanLeft", 0).coerceIn(0, 80)
             scanTopPercent = intent.getIntExtra("scanTop", 0).coerceIn(0, 80)
             scanWidthPercent = intent.getIntExtra("scanWidth", 100).coerceIn(20, 100 - scanLeftPercent)
-            scanHeightPercent = intent.getIntExtra("scanHeight", 50).coerceIn(20, 100 - scanTopPercent)
+            scanHeightPercent = intent.getIntExtra("scanHeight", 100).coerceIn(20, 100 - scanTopPercent)
             showScanBox()
             startCapture(resultCode, data)
         } catch (e: Exception) {
@@ -372,7 +374,7 @@ class ScreenCaptureService : Service() {
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             frameCount++
             if (frameCount == 1) sendResult("Screen capture working. Preparing flag scan...", 0f)
-            if (processing || frameCount % 2 != 0) {
+            if (processing) {
                 image.close()
                 return@setOnImageAvailableListener
             }
@@ -403,11 +405,11 @@ class ScreenCaptureService : Service() {
                         }
                     } else {
                         recentMatches.clear()
-                        sendResult("Scanning selected area for a flag...", result.score)
+                        sendResult("Scanning the entire screen for a flag...", result.score)
                     }
                 } else {
                     recentMatches.clear()
-                    sendResult("Scanning selected area for a flag...", 0f)
+                    sendResult("Scanning the entire screen for a flag...", 0f)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Frame analysis failed", e)
@@ -431,7 +433,7 @@ class ScreenCaptureService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader!!.surface, null, captureHandler
         ) ?: throw IllegalStateException("Virtual display creation failed")
-        sendResult("Screen capture active. Scanning selected area...", 0f)
+        sendResult("Screen capture active. Scanning the entire screen...", 0f)
     }
 
     // First pass: a small, deterministic coarse scan. Later frames stay locked
@@ -650,6 +652,11 @@ class ScreenCaptureService : Service() {
     }
 
     private fun sendResult(result: String, confidence: Float) {
+        // Avoid flicker: repeat an unchanged status at most four times per second.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (result == lastSentResult && now - lastSentAtMs < 250L) return
+        lastSentResult = result
+        lastSentAtMs = now
         val broadcast = Intent(RESULT_ACTION).apply {
             setPackage(packageName)
             val shownResult = if (result.startsWith("Scanning selected area") && lastCandidates.isNotBlank()) {
