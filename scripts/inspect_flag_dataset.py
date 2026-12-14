@@ -40,6 +40,8 @@ def main():
     print(f"DATASET_ROOT: {root}", flush=True)
     image_count = 0
     images_by_parent = Counter()
+    image_samples = {}
+    metadata_files = []
     unmatched_dirs = Counter()
     recognized_dirs = Counter()
     for p in root.rglob("*"):
@@ -47,7 +49,9 @@ def main():
             continue
         if p.suffix.lower() in IMAGE_EXTS:
             image_count += 1
-            images_by_parent[str(p.parent.relative_to(root))] += 1
+            rel_parent = str(p.parent.relative_to(root))
+            images_by_parent[rel_parent] += 1
+            image_samples.setdefault(rel_parent, []).append(p.name) if len(image_samples.get(rel_parent, [])) < 3 else None
             for d in (p.parent, p.parent.parent):
                 if d != root and d.name.lower() not in {"train", "training", "test", "testing", "images", "image"}:
                     code = country_code(d.name)
@@ -55,6 +59,8 @@ def main():
                         recognized_dirs[f"{d.name} -> {code}"] += 1
                     else:
                         unmatched_dirs[d.name] += 1
+        elif p.suffix.lower() in {".txt", ".tsv", ".mat", ".pkl", ".pickle", ".yaml", ".yml", ".xml"}:
+            metadata_files.append(p)
         elif p.suffix.lower() == ".csv":
             try:
                 with p.open("r", encoding="utf-8-sig", newline="") as f:
@@ -80,6 +86,17 @@ def main():
             except Exception as e:
                 print(f"JSON_READ_ERROR: {p}: {e}", flush=True)
 
+    print("\\nMETADATA / NON-IMAGE FILES:", flush=True)
+    for p in metadata_files:
+        print(f"  {p.relative_to(root)} ({p.stat().st_size} bytes)", flush=True)
+        if p.suffix.lower() in {".txt", ".tsv", ".yaml", ".yml", ".xml"} and p.stat().st_size < 200000:
+            try:
+                print("  CONTENT_PREVIEW: " + p.read_text(encoding="utf-8", errors="replace")[:4000].replace("\\n", " | "), flush=True)
+            except Exception as e:
+                print(f"  READ_ERROR: {e}", flush=True)
+    print("\\nSAMPLE IMAGE FILENAMES BY NUMERIC CLASS FOLDER:", flush=True)
+    for folder, names in list(image_samples.items())[:30]:
+        print(f"  {folder}: {names}", flush=True)
     print(f"TOTAL_IMAGES: {image_count}", flush=True)
     print("\nRECOGNIZED COUNTRY-NAMED FOLDERS (folder -> ISO code; file counts):", flush=True)
     for label, count in recognized_dirs.most_common():
