@@ -486,12 +486,10 @@ class ScreenCaptureService : Service() {
         val screenAspect = bitmap.width.toFloat() / bitmap.height.toFloat()
         // Multi-scale "zoom" search: test progressively tighter flag-shaped
         // windows across the whole screen, so small on-screen flags are not missed.
-        val scales = floatArrayOf(0.72f, 0.50f, 0.34f, 0.23f)
+        val scales = floatArrayOf(0.72f, 0.45f, 0.25f)
         val positions = arrayOf(
             0.50f to 0.50f, 0.25f to 0.50f, 0.75f to 0.50f,
-            0.50f to 0.25f, 0.50f to 0.75f,
-            0.25f to 0.25f, 0.75f to 0.25f,
-            0.25f to 0.75f, 0.75f to 0.75f
+            0.50f to 0.25f, 0.50f to 0.75f
         )
         var best: Match? = null
         var bestQuality = -1f
