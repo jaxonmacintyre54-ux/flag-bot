@@ -1,0 +1,40 @@
+name: Recover FlagBot MobileNetV2 checkpoint
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download saved checkpoints from the failed training run
+        uses: actions/download-artifact@v4
+        with:
+          name: FlagBot-MobileNetV2-training-checkpoints
+          run-id: 49186388036
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: recovery
+      - name: Install TensorFlow
+        run: python -m pip install --quiet "numpy<2" tensorflow-cpu==2.15.1
+      - name: Restore fine-tuned checkpoint and export TFLite
+        run: |
+          test -s recovery/flagbot_mobilenet_finetune_best.keras
+          cp recovery/flagbot_mobilenet_finetune_best.keras /tmp/flagbot_mobilenet_finetune_best.keras
+          python scripts/export_flag_model_mobilenet_checkpoint.py
+      - name: Upload recovered MobileNetV2 model
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlagBot-MobileNetV2-recovered
+          path: |
+            app/src/main/assets/mobilenet_flag_model.tflite
+            app/src/main/assets/mobilenet_flag_labels.json
+          if-no-files-found: error
+          retention-days: 90
