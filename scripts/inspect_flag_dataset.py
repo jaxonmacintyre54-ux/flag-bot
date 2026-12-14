@@ -3,6 +3,8 @@
 import csv
 import json
 import os
+import re
+import urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -34,6 +36,28 @@ def country_code(label):
         return None
 
 def main():
+    # Check the upstream author's download index and Kaggle metadata for a class map.
+    urls = [
+        ("OXFORD_INDEX", "https://www.robots.ox.ac.uk/data/tvg/sjetley/"),
+        ("KAGGLE_METADATA", "https://www.kaggle.com/api/v1/datasets/view/sjetley/country-flags-in-the-wild"),
+    ]
+    for label, url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "FlagBotDatasetInspector/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as response:
+                raw = response.read(300000).decode("utf-8", errors="replace")
+                print(f"UPSTREAM_{label}_STATUS: {response.status}; content_type={response.headers.get('Content-Type')}", flush=True)
+                if label == "OXFORD_INDEX":
+                    links = re.findall(r'href=["\\']([^"\\']+)["\\']', raw, flags=re.I)
+                    print(f"UPSTREAM_OXFORD_LINKS: {links[:100]}", flush=True)
+                    for line in raw.splitlines():
+                        if any(word in line.lower() for word in ("class", "label", "country", "flag", "readme")):
+                            print("UPSTREAM_OXFORD_TEXT: " + line.strip()[:500], flush=True)
+                else:
+                    print("UPSTREAM_KAGGLE_METADATA: " + raw[:12000], flush=True)
+        except Exception as e:
+            print(f"UPSTREAM_{label}_ERROR: {type(e).__name__}: {e}", flush=True)
+
     import kagglehub
     ref = os.environ.get("FLAGBOT_KAGGLE_DATASET", "sjetley/country-flags-in-the-wild")
     root = Path(kagglehub.dataset_download(ref))
