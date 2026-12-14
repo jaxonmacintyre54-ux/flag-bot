@@ -363,12 +363,16 @@ class ScreenCaptureService : Service() {
         val metrics = resources.displayMetrics
         val width = metrics.widthPixels.coerceAtLeast(1)
         val height = metrics.heightPixels.coerceAtLeast(1)
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        // A 720px-wide capture is enough for locating a flag and greatly
+        // reduces the CPU cost of copying every screen pixel on each frame.
+        val captureWidth = width.coerceAtMost(720)
+        val captureHeight = (height * captureWidth.toFloat() / width).toInt().coerceAtLeast(1)
+        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
         imageReader!!.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             frameCount++
             if (frameCount == 1) sendResult("Screen capture working. Preparing flag scan...", 0f)
-            if (processing || frameCount % 6 != 0) {
+            if (processing || frameCount % 2 != 0) {
                 image.close()
                 return@setOnImageAvailableListener
             }
@@ -423,7 +427,7 @@ class ScreenCaptureService : Service() {
         }, captureHandler!!)
 
         virtualDisplay = projection!!.createVirtualDisplay(
-            "FlagBot", width, height, metrics.densityDpi,
+            "FlagBot", captureWidth, captureHeight, metrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader!!.surface, null, captureHandler
         ) ?: throw IllegalStateException("Virtual display creation failed")
@@ -433,80 +437,68 @@ class ScreenCaptureService : Service() {
     // First pass: a small, deterministic coarse scan. Later frames stay locked
     // to the previous location and only test nearby positions. A full rescan is
     // used only when the tracked region no longer looks like a flag.
+    // Fast path: one whole-ROI corner detection and one country classification.
+    // If the detector misses, try a small set of fallback crops instead of
+    // scanning dozens of overlapping windows on every frame.
     private fun detectFlag(bitmap: Bitmap): Match? {
         detectWithCornerModel(bitmap)?.let { return it }
+
         if (hasTrackedBounds) {
-            val offsets = arrayOf(
-                0f to 0f, -0.055f to 0f, 0.055f to 0f,
-                0f to -0.045f, 0f to 0.045f,
-                -0.055f to -0.045f, 0.055f to -0.045f,
-                -0.055f to 0.045f, 0.055f to 0.045f
-            )
-            var localBest: Match? = null
-            var localQuality = -1f
-            var chosenL = trackedL; var chosenT = trackedT
-            for ((dx, dy) in offsets) {
-                val l = (trackedL + dx).coerceIn(0f, 1f - (trackedR - trackedL))
-                val t = (trackedT + dy).coerceIn(0.04f, 0.72f - (trackedB - trackedT))
-                setQuad(l, t, trackedR - trackedL, trackedB - trackedT)
-                val match = classifyCurrentQuad(bitmap)
-                if (match != null) {
-                    val quality = match.score + (match.score - lastRunnerUpScore) * 0.45f
-                    if (quality > localQuality) {
-                        localQuality = quality; localBest = match; chosenL = l; chosenT = t
-                    }
-                }
-            }
-            if (localBest != null && localBest.score >= 0.24f) {
-                val trackedWidth = trackedR - trackedL
-                val trackedHeight = trackedB - trackedT
-                trackedL = chosenL; trackedT = chosenT
-                trackedR = chosenL + trackedWidth
-                trackedB = chosenT + trackedHeight
+            setQuad(trackedL, trackedT, trackedR - trackedL, trackedB - trackedT)
+            val tracked = classifyCurrentQuad(bitmap)
+            if (tracked != null && tracked.score >= 0.28f &&
+                tracked.score - lastRunnerUpScore >= 0.045f) {
                 applyTrackedBox(bitmap)
-                return localBest
+                return tracked
             }
             hasTrackedBounds = false
         }
 
-        val widths = floatArrayOf(0.34f, 0.50f, 0.66f)
-        val aspectRatios = floatArrayOf(1.0f, 1.5f, 2.0f)
+        val roiL = scanLeftPercent / 100f
+        val roiT = scanTopPercent / 100f
+        val roiW = scanWidthPercent / 100f
+        val roiH = scanHeightPercent / 100f
+        val cropW = (roiW * 0.78f).coerceAtLeast(0.18f)
+        val cropH = (cropW / 1.5f).coerceAtMost(roiH * 0.86f)
+        val centerL = roiL + (roiW - cropW) * 0.5f
+        val centerT = roiT + (roiH - cropH) * 0.5f
+        val candidates = arrayOf(
+            0f to 0f, -0.16f to 0f, 0.16f to 0f,
+            0f to -0.12f, 0f to 0.12f,
+            -0.12f to -0.08f, 0.12f to 0.08f
+        )
         var best: Match? = null
         var bestQuality = -1f
         var bestRunnerUp = 0f
-        var bestL = 0f; var bestT = 0.04f; var bestW = 0.50f; var bestH = bestW / 1.5f
-        for (cropW in widths) {
-            for (aspect in aspectRatios) {
-                val cropH = (cropW / aspect).coerceAtMost(0.68f)
-                if (cropH <= 0f || cropW > 1f) continue
-                val stepX = (cropW * 0.82f).coerceAtLeast(0.16f)
-                val stepY = (cropH * 0.82f).coerceAtLeast(0.12f)
-                var top = 0.025f
-                while (top + cropH <= 0.84f) {
-                    var left = 0f
-                    while (left + cropW <= 1.001f) {
-                        setQuad(left, top, cropW, cropH)
-                        val found = classifyCurrentQuad(bitmap)
-                        if (found != null) {
-                            val quality = found.score + (found.score - lastRunnerUpScore) * 0.55f
-                            if (quality > bestQuality) {
-                                bestQuality = quality; best = found; bestRunnerUp = lastRunnerUpScore
-                                bestL = left; bestT = top; bestW = cropW; bestH = cropH
-                            }
-                        }
-                        left += stepX
-                    }
-                    top += stepY
-                }
+        var bestL = centerL
+        var bestT = centerT
+        for ((dx, dy) in candidates) {
+            val left = (centerL + dx * roiW).coerceIn(roiL, roiL + roiW - cropW)
+            val top = (centerT + dy * roiH).coerceIn(roiT, roiT + roiH - cropH)
+            setQuad(left, top, cropW, cropH)
+            val found = classifyCurrentQuad(bitmap) ?: continue
+            val margin = found.score - lastRunnerUpScore
+            val quality = found.score + margin * 0.6f
+            if (quality > bestQuality) {
+                bestQuality = quality
+                best = found
+                bestRunnerUp = lastRunnerUpScore
+                bestL = left
+                bestT = top
             }
         }
-        if (best != null && best.score >= 0.24f) {
-            trackedL = bestL; trackedT = bestT
-            trackedR = bestL + bestW; trackedB = bestT + bestH
+        if (best != null && best.score >= 0.30f &&
+            best.score - bestRunnerUp >= 0.045f) {
+            trackedL = bestL
+            trackedT = bestT
+            trackedR = bestL + cropW
+            trackedB = bestT + cropH
             hasTrackedBounds = true
             lastRunnerUpScore = bestRunnerUp
-            setQuad(bestL, bestT, bestW, bestH)
+            setQuad(bestL, bestT, cropW, cropH)
             applyTrackedBox(bitmap)
+        } else {
+            return null
         }
         return best
     }
@@ -517,11 +509,15 @@ class ScreenCaptureService : Service() {
         val net = detector ?: return null
         val input = detectorInput ?: return null
         val output = detectorOutput ?: return null
+        val roiL = scanLeftPercent / 100f
+        val roiT = scanTopPercent / 100f
+        val roiW = scanWidthPercent / 100f
+        val roiH = scanHeightPercent / 100f
         input.rewind()
         for (y in 0 until 160) {
-            val sy = ((y + 0.5f) * bitmap.height / 160f).toInt().coerceIn(0, bitmap.height - 1)
+            val sy = ((roiT + (y + 0.5f) / 160f * roiH) * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
             for (x in 0 until 160) {
-                val sx = ((x + 0.5f) * bitmap.width / 160f).toInt().coerceIn(0, bitmap.width - 1)
+                val sx = ((roiL + (x + 0.5f) / 160f * roiW) * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
                 val color = bitmap.getPixel(sx, sy)
                 input.putFloat(((color shr 16) and 255) / 255f)
                 input.putFloat(((color shr 8) and 255) / 255f)
@@ -533,8 +529,8 @@ class ScreenCaptureService : Service() {
         val p = output[0]
         val confidence = p[8]
         if (confidence < 0.58f) return null
-        val xs = FloatArray(4) { p[it * 2].coerceIn(0f, 1f) }
-        val ys = FloatArray(4) { p[it * 2 + 1].coerceIn(0f, 1f) }
+        val xs = FloatArray(4) { (roiL + p[it * 2].coerceIn(0f, 1f) * roiW).coerceIn(0f, 1f) }
+        val ys = FloatArray(4) { (roiT + p[it * 2 + 1].coerceIn(0f, 1f) * roiH).coerceIn(0f, 1f) }
         if ((0..3).any { xs[it] < 0.01f || xs[it] > 0.99f || ys[it] < 0.01f || ys[it] > 0.99f }) return null
         val minX = xs.minOrNull() ?: return null
         val maxX = xs.maxOrNull() ?: return null
@@ -566,6 +562,7 @@ class ScreenCaptureService : Service() {
             quadY[i] = ys[i]
         }
         val match = classifyCurrentQuad(bitmap) ?: return null
+        if (match.score < 0.30f || match.score - lastRunnerUpScore < 0.045f) return null
         trackedL = minX; trackedT = minY; trackedR = maxX; trackedB = maxY
         hasTrackedBounds = true
         applyTrackedQuad()
