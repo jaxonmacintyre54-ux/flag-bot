@@ -8,13 +8,17 @@ permissions:
 jobs:
   train:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      FLAGBOT_REQUIRE_EXTERNAL: "1"
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install training dependencies
-        run: python -m pip install --quiet "numpy<2" pillow pycountry tensorflow-cpu==2.15.1
+        run: python -m pip install --quiet "numpy<2" pillow pycountry kagglehub tensorflow-cpu==2.15.1
       - name: Back up current working classifier before experiment
         uses: actions/upload-artifact@v4
         with:
