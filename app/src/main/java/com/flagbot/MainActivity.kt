@@ -28,7 +28,7 @@ class MainActivity : Activity() {
     private var scanLeft = 0
     private var scanTop = 0
     private var scanWidth = 100
-    private var scanHeight = 50
+    private var scanHeight = 100
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -137,7 +137,7 @@ class MainActivity : Activity() {
             layout.addView(seek)
         }
 
-        layout.addView(makeText("Detection area — drag the green square over the flag. Drag its bottom-right corner to resize.", 16f))
+        layout.addView(makeText("Detection area — starts on the entire screen. You can narrow it later if needed.", 16f))
         addScanControl("Move left / right", scanLeft) { scanLeft = it.coerceIn(0, 80); scanWidth = scanWidth.coerceIn(20, 100 - scanLeft) }
         addScanControl("Move up / down", scanTop) { scanTop = it.coerceIn(0, 80); scanHeight = scanHeight.coerceIn(20, 100 - scanTop) }
         addScanControl("Area width", scanWidth) { scanWidth = it.coerceIn(20, 100 - scanLeft) }
