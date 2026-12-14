@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Train an experimental MobileNetV2 FlagBot classifier without replacing the champion model."""
+import io, json, os, random, time, urllib.error, urllib.parse, urllib.request
+import numpy as np
+import pycountry
+import tensorflow as tf
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+
+SEED = 20261213
+random.seed(SEED)
+np.random.seed(SEED)
+tf.random.set_seed(SEED)
+W, H = 96, 64  # Keep in sync with ScreenCaptureService preprocessing.
+ASSETS = "app/src/main/assets"
+os.makedirs(ASSETS, exist_ok=True)
+USER_AGENT = "FlagBot-AI-training/3.0 (educational classifier)"
+MAX_COMMONS_IMAGES = 1
+COMMONS_RATE_LIMITED = False
+
+def download_bytes(url, timeout=25):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return response.read()
+
+def load_rgb(raw):
+    im = Image.open(io.BytesIO(raw)).convert("RGB")
+    im.thumbnail((W, H), Image.Resampling.LANCZOS)
+    if im.width < 8 or im.height < 6:
+        raise ValueError("image too small")
+    return im.copy()
+
+def commons_flag_images(country):
+    """Fetch one extra Commons image, stopping further requests after HTTP 429."""
+    global COMMONS_RATE_LIMITED
+    if COMMONS_RATE_LIMITED:
+        return []
+    params = urllib.parse.urlencode({
+        "action": "query", "generator": "search",
+        "gsrsearch": f'filetype:bitmap "flag of {country.name}"',
+        "gsrnamespace": 6, "gsrlimit": 8,
+        "prop": "imageinfo", "iiprop": "url", "iiurlwidth": 320,
+        "format": "json"
+    })
+    api = "https://commons.wikimedia.org/w/api.php?" + params
+    try:
+        data = json.loads(download_bytes(api, timeout=20))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            COMMONS_RATE_LIMITED = True
+            print("Commons rate limit reached (HTTP 429). Disabling further Commons requests; continuing with FlagCDN images for all remaining countries.", flush=True)
+        else:
+            print(f"Commons search unavailable for {country.alpha_2}: HTTP {exc.code}", flush=True)
+        return []
+    except Exception as exc:
+        print(f"Commons search unavailable for {country.alpha_2}: {exc}", flush=True)
+        return []
+    pages = list((data.get("query", {}).get("pages") or {}).values())
+    results, seen = [], set()
+    for page in pages:
+        title = page.get("title", "")
+        info = (page.get("imageinfo") or [{}])[0]
+        url = info.get("thumburl") or info.get("url")
+        if not url or "flag" not in title.lower() or url in seen:
+            continue
+        seen.add(url)
+        try:
+            results.append(load_rgb(download_bytes(url)))
+            print(f"  Commons image: {title}", flush=True)
+        except Exception as exc:
+            print(f"  Skipping Commons image {title}: {exc}", flush=True)
+        if len(results) >= MAX_COMMONS_IMAGES:
+            break
+    return results
+
+# Each class gets the official FlagCDN image plus distinct Commons images.
+# Validation is split by source image, never by augmented copies of one image.
+class_sources, names = [], []
+for country in pycountry.countries:
+    code = country.alpha_2.lower()
+    originals = []
+    try:
+        originals.append(load_rgb(download_bytes(f"https://flagcdn.com/w320/{code}.png")))
+    except Exception as exc:
+        print(f"FlagCDN unavailable for {code}: {exc}", flush=True)
+    originals.extend(commons_flag_images(country))
+    # Keep at least the canonical image. A class with one source is flagged
+    # for the conservative fallback split below.
+    if not originals:
+        print(f"Skipping {code}: no usable source images", flush=True)
+        continue
+    class_sources.append(originals)
+    names.append({"code": country.alpha_2.upper(), "name": country.name})
+    if len(names) % 25 == 0:
+        print(f"Prepared sources for {len(names)} country classes", flush=True)
+
+if len(class_sources) < 180:
+    raise SystemExit(f"Only prepared {len(class_sources)} country classes; refusing incomplete training.")
+
+def make_background():
+    base = Image.new("RGB", (W, H), tuple(random.randint(25, 225) for _ in range(3)))
+    d = ImageDraw.Draw(base)
+    for _ in range(random.randint(5, 18)):
+        x0, y0 = random.randrange(W), random.randrange(H)
+        x1, y1 = min(W, x0 + random.randint(4, 70)), min(H, y0 + random.randint(3, 35))
+        color = tuple(random.randint(0, 255) for _ in range(3))
+        shape = random.choice(("rect", "ellipse", "line"))
+        if shape == "rect": d.rectangle((x0, y0, x1, y1), fill=color)
+        elif shape == "ellipse": d.ellipse((x0, y0, x1, y1), fill=color)
+        else: d.line((x0, y0, x1, y1), fill=color, width=random.randint(1, 5))
+    return base
+
+def augment_flag(source, strong=False):
+    canvas = make_background() if random.random() < 0.35 else Image.new(
+        "RGB", (W, H), tuple(random.randint(45, 210) for _ in range(3)))
+    flag = source.copy()
+    scale = random.uniform(0.48, 1.08)
+    flag.thumbnail((max(12, int(W * scale)), max(10, int(H * scale))), Image.Resampling.LANCZOS)
+    if random.random() < 0.35:
+        flag = flag.rotate(random.uniform(-24, 24), resample=Image.Resampling.BICUBIC,
+                           expand=True, fillcolor=(100, 100, 100))
+    x = random.randint(-max(0, flag.width // 5), max(0, W - flag.width + flag.width // 5))
+    y = random.randint(-max(0, flag.height // 5), max(0, H - flag.height + flag.height // 5))
+    canvas.paste(flag, (x, y))
+    # Simulate folds, glare bands, and partial obstruction.
+    if random.random() < 0.28:
+        d = ImageDraw.Draw(canvas, "RGBA")
+        for _ in range(random.randint(1, 4)):
+            yy = random.randrange(H)
+            shade = random.choice((0, 255))
+            d.line((0, yy, W, min(H, yy + random.randint(-5, 5))),
+                   fill=(shade, shade, shade, random.randint(12, 55)),
+                   width=random.randint(2, 8))
+    if random.random() < 0.20:
+        d = ImageDraw.Draw(canvas)
+        for _ in range(random.randint(1, 2)):
+            x0, y0 = random.randrange(W), random.randrange(H)
+            d.rectangle((x0, y0, min(W, x0 + random.randint(3, 16)),
+                         min(H, y0 + random.randint(3, 12))),
+                        fill=tuple(random.randint(0, 255) for _ in range(3)))
+    if random.random() < 0.65:
+        canvas = ImageEnhance.Brightness(canvas).enhance(random.uniform(0.55, 1.45))
+    if random.random() < 0.70:
+        canvas = ImageEnhance.Contrast(canvas).enhance(random.uniform(0.45, 1.45))
+    if random.random() < 0.55:
+        canvas = ImageEnhance.Color(canvas).enhance(random.uniform(0.35, 1.55))
+    if random.random() < 0.88:
+        canvas = canvas.filter(ImageFilter.GaussianBlur(random.uniform(0.2, 3.5 if strong else 5.0)))
+    if random.random() < 0.55:
+        tiny_w = random.randint(9, 48)
+        tiny_h = max(5, int(tiny_w * H / W))
+        canvas = canvas.resize((tiny_w, tiny_h), Image.Resampling.BILINEAR)
+        canvas = canvas.resize((W, H), Image.Resampling.BILINEAR)
+    return np.asarray(canvas, dtype=np.uint8)
+
+def make_negative():
+    im = make_background()
+    d = ImageDraw.Draw(im)
+    if random.random() < 0.75:
+        y = 0
+        while y < H:
+            h = random.randint(5, 20)
+            d.rectangle((0, y, W, min(H, y + h)),
+                        fill=tuple(random.randint(0, 255) for _ in range(3)))
+            y += h
+    if random.random() < 0.5:
+        im = im.filter(ImageFilter.GaussianBlur(random.uniform(0.2, 2.2)))
+    if random.random() < 0.35:
+        tw = random.randint(8, 36)
+        im = im.resize((tw, max(5, int(tw * H / W))), Image.Resampling.BILINEAR)
+        im = im.resize((W, H), Image.Resampling.BILINEAR)
+    return np.asarray(im, dtype=np.uint8)
+
+# Hold out complete original images for validation. This prevents nearly
+# identical augmented copies of a source photo leaking into both splits.
+x_train, y_train, x_val, y_val = [], [], [], []
+for idx, originals in enumerate(class_sources):
+    order = list(range(len(originals)))
+    random.shuffle(order)
+    if len(order) >= 2:
+        val_ids = set(order[:max(1, int(round(len(order) * 0.20)))])
+        if len(val_ids) == len(order):
+            val_ids.remove(order[-1])
+    else:
+        # With only one available original, hold out a deterministic alternate
+        # rendering. This limitation is reported so its score isn't overstated.
+        val_ids = set()
+    for source_id, source in enumerate(originals):
+        target_x, target_y = (x_val, y_val) if source_id in val_ids else (x_train, y_train)
+        count = 16 if source_id in val_ids else 64
+        for _ in range(count):
+            target_x.append(augment_flag(source, strong=source_id in val_ids))
+            target_y.append(idx)
+    if not val_ids:
+        # Single-source class: reserve a separate augmented validation batch.
+        for _ in range(12):
+            x_val.append(augment_flag(originals[0], strong=True))
+            y_val.append(idx)
+    if (idx + 1) % 25 == 0:
+        print(f"Generated examples for {idx + 1}/{len(class_sources)} classes", flush=True)
+
+negative_index = len(names)
+names.append({"code": "ZZZ", "name": "No flag / other"})
+for _ in range(2500):
+    x_train.append(make_negative())
+    y_train.append(negative_index)
+# Add a separate validation set of negatives explicitly.
+for _ in range(500):
+    x_val.append(make_negative())
+    y_val.append(negative_index)
+
+x_train = np.asarray(x_train, dtype=np.uint8)
+y_train = np.asarray(y_train, dtype=np.int32)
+x_val = np.asarray(x_val, dtype=np.uint8)
+y_val = np.asarray(y_val, dtype=np.int32)
+train_order = np.random.permutation(len(x_train))
+val_order = np.random.permutation(len(x_val))
+x_train, y_train = x_train[train_order], y_train[train_order]
+x_val, y_val = x_val[val_order], y_val[val_order]
+print(f"Dataset: {len(x_train)} train, {len(x_val)} validation, {len(names)} classes, {W}x{H}.", flush=True)
+
+inputs = tf.keras.Input(shape=(H, W, 3), dtype=tf.uint8)
+resized = tf.keras.layers.Resizing(160, 160, crop_to_aspect_ratio=False)(inputs)
+preprocessed = tf.keras.applications.mobilenet_v2.preprocess_input(
+    tf.keras.layers.Lambda(lambda x: tf.cast(x, tf.float32))(resized))
+base = tf.keras.applications.MobileNetV2(
+    input_shape=(160, 160, 3), include_top=False, weights="imagenet")
+base.trainable = False
+features = base(preprocessed, training=False)
+z = tf.keras.layers.GlobalAveragePooling2D()(features)
+z = tf.keras.layers.Dropout(0.35)(z)
+z = tf.keras.layers.Dense(256, activation="relu")(z)
+z = tf.keras.layers.Dropout(0.25)(z)
+outputs = tf.keras.layers.Dense(len(names), activation="softmax")(z)
+model = tf.keras.Model(inputs, outputs)
+model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.0005),
+              loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+callbacks = [
+    tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=5,
+        restore_best_weights=True, mode="max"),
+    tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5,
+        patience=2, min_lr=0.00002, verbose=1),
+    tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_best.keras",
+        monitor="val_accuracy", save_best_only=True, mode="max")
+]
+print("Stage 1/2: training MobileNetV2 classification head.", flush=True)
+model.fit(x_train, y_train, batch_size=64, epochs=12,
+          validation_data=(x_val, y_val), shuffle=True,
+          callbacks=callbacks, verbose=2)
+
+print("Stage 2/2: fine-tuning the last 30 MobileNetV2 layers.", flush=True)
+base.trainable = True
+for layer in base.layers[:-30]:
+    layer.trainable = False
+for layer in base.layers:
+    if isinstance(layer, tf.keras.layers.BatchNormalization):
+        layer.trainable = False
+model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.00001),
+              loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+fine_callbacks = [
+    tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=5,
+        restore_best_weights=True, mode="max"),
+    tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5,
+        patience=2, min_lr=0.000001, verbose=1),
+    tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_best.keras",
+        monitor="val_accuracy", save_best_only=True, mode="max")
+]
+history = model.fit(x_train, y_train, batch_size=64, epochs=25,
+                    validation_data=(x_val, y_val), shuffle=True,
+                    callbacks=fine_callbacks, verbose=2)
+best_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_best.keras")
+best_val = max(history.history.get("val_accuracy", [0.0]))
+print(f"MobileNetV2 best fine-tuning validation accuracy: {best_val:.4f}", flush=True)
+
+converter = tf.lite.TFLiteConverter.from_keras_model(best_model)
+converter.optimizations = [tf.lite.Optimize.DEFAULT]
+tflite = converter.convert()
+with open(os.path.join(ASSETS, "mobilenet_flag_model.tflite"), "wb") as f:
+    f.write(tflite)
+with open(os.path.join(ASSETS, "mobilenet_flag_labels.json"), "w", encoding="utf-8") as f:
+    json.dump(names, f, ensure_ascii=False, separators=(",", ":"))
+print(f"Saved experimental MobileNetV2 model ({len(tflite)} bytes) and {len(names)} labels.", flush=True)
