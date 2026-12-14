@@ -48,7 +48,7 @@ def main():
                 raw = response.read(300000).decode("utf-8", errors="replace")
                 print(f"UPSTREAM_{label}_STATUS: {response.status}; content_type={response.headers.get('Content-Type')}", flush=True)
                 if label == "OXFORD_INDEX":
-                    links = re.findall(r'href=["\\']([^"\\']+)["\\']', raw, flags=re.I)
+                    links = re.findall(r"""href=["']([^"']+)["']""", raw, flags=re.I)
                     print(f"UPSTREAM_OXFORD_LINKS: {links[:100]}", flush=True)
                     for line in raw.splitlines():
                         if any(word in line.lower() for word in ("class", "label", "country", "flag", "readme")):
