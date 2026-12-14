@@ -460,8 +460,12 @@ class ScreenCaptureService : Service() {
         val roiT = scanTopPercent / 100f
         val roiW = scanWidthPercent / 100f
         val roiH = scanHeightPercent / 100f
+        // Keep fallback windows in the real-world shape of a flag.
+        // Screen coordinates are normalized independently, so on a portrait
+        // display cropH must account for the screen's pixel aspect ratio.
         val cropW = (roiW * 0.78f).coerceAtLeast(0.18f)
-        val cropH = (cropW / 1.5f).coerceAtMost(roiH * 0.86f)
+        val screenAspect = bitmap.width.toFloat() / bitmap.height.toFloat()
+        val cropH = (cropW * screenAspect / 1.5f).coerceAtMost(roiH * 0.86f)
         val centerL = roiL + (roiW - cropW) * 0.5f
         val centerT = roiT + (roiH - cropH) * 0.5f
         val candidates = arrayOf(
@@ -539,7 +543,11 @@ class ScreenCaptureService : Service() {
         val minY = ys.minOrNull() ?: return null
         val maxY = ys.maxOrNull() ?: return null
         val area = (maxX - minX) * (maxY - minY)
-        if (area < 0.008f || area > 0.82f) return null
+        val pixelAspect = (maxX - minX) * bitmap.width /
+            ((maxY - minY) * bitmap.height).coerceAtLeast(1e-6f)
+        // Reject screen-sized/tall quadrilaterals: ordinary national flags
+        // are wider than they are tall. This prevents background being boxed.
+        if (area < 0.008f || area > 0.55f || pixelAspect !in 1.15f..2.25f) return null
         // Reject crossed, collapsed or badly ordered corner predictions.
         // A valid quadrilateral must keep the same cross-product sign at each turn.
         var turnSign = 0f
