@@ -1,0 +1,28 @@
+name: Train FlagBot MobileNetV2 experiment
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install training dependencies
+        run: python -m pip install --quiet "numpy<2" pillow pycountry tensorflow-cpu==2.15.1
+      - name: Train experimental MobileNetV2 classifier
+        run: python scripts/train_flag_model_mobilenet.py
+      - name: Upload experimental model
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlagBot-MobileNetV2-experiment
+          path: |
+            app/src/main/assets/mobilenet_flag_model.tflite
+            app/src/main/assets/mobilenet_flag_labels.json
+          if-no-files-found: error
+          retention-days: 90
