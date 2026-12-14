@@ -15,6 +15,15 @@ jobs:
           python-version: '3.11'
       - name: Install training dependencies
         run: python -m pip install --quiet "numpy<2" pillow pycountry tensorflow-cpu==2.15.1
+      - name: Back up current working classifier before experiment
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlagBot-current-champion-backup
+          path: |
+            app/src/main/assets/flag_model.tflite
+            app/src/main/assets/flag_labels.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Train experimental MobileNetV2 classifier
         run: python scripts/train_flag_model_mobilenet.py
       - name: Upload experimental model
@@ -26,3 +35,13 @@ jobs:
             app/src/main/assets/mobilenet_flag_labels.json
           if-no-files-found: error
           retention-days: 90
+      - name: Upload MobileNetV2 checkpoints if training fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlagBot-MobileNetV2-training-checkpoints
+          path: |
+            /tmp/flagbot_mobilenet_head_best.keras
+            /tmp/flagbot_mobilenet_finetune_best.keras
+          if-no-files-found: ignore
+          retention-days: 30
