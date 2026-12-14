@@ -1,6 +1,10 @@
 name: Inspect Flag Dataset Labels
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/inspect_flag_dataset.py'
+      - '.github/workflows/inspect-flag-dataset.yml'
 
 permissions:
   contents: read
