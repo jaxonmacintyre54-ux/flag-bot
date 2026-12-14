@@ -219,9 +219,10 @@ x_val, y_val = x_val[val_order], y_val[val_order]
 print(f"Dataset: {len(x_train)} train, {len(x_val)} validation, {len(names)} classes, {W}x{H}.", flush=True)
 
 inputs = tf.keras.Input(shape=(H, W, 3), dtype=tf.uint8)
-resized = tf.keras.layers.Resizing(160, 160, crop_to_aspect_ratio=False, pad_to_aspect_ratio=True)(inputs)
-preprocessed = tf.keras.applications.mobilenet_v2.preprocess_input(
-    tf.keras.layers.Lambda(lambda x: tf.cast(x, tf.float32))(resized))
+resized = tf.keras.layers.Lambda(
+    lambda x: tf.image.resize_with_pad(tf.cast(x, tf.float32), 160, 160),
+    name="resize_with_pad_160")(inputs)
+preprocessed = tf.keras.applications.mobilenet_v2.preprocess_input(resized)
 base = tf.keras.applications.MobileNetV2(
     input_shape=(160, 160, 3), include_top=False, weights="imagenet")
 base.trainable = False
