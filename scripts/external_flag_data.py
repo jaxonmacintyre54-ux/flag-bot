@@ -173,4 +173,6 @@ def load_external_flag_sources(names, class_sources):
     per_class = [(names[i]["code"], added[i]) for i in range(len(added)) if added[i]]
     print(f"External real-world images added: {total}; classes covered: {len(per_class)}/{len(names)}.", flush=True)
     print("External dataset test folders were excluded from training.", flush=True)
+    if total == 0 and os.environ.get("FLAGBOT_REQUIRE_EXTERNAL") == "1":
+        raise RuntimeError("No labeled external flag images were imported. Check Kaggle access and dataset folder/label layout.")
     return total
