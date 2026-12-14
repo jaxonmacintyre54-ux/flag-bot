@@ -219,7 +219,7 @@ x_val, y_val = x_val[val_order], y_val[val_order]
 print(f"Dataset: {len(x_train)} train, {len(x_val)} validation, {len(names)} classes, {W}x{H}.", flush=True)
 
 inputs = tf.keras.Input(shape=(H, W, 3), dtype=tf.uint8)
-resized = tf.keras.layers.Resizing(160, 160, crop_to_aspect_ratio=False)(inputs)
+resized = tf.keras.layers.Resizing(160, 160, crop_to_aspect_ratio=False, pad_to_aspect_ratio=True)(inputs)
 preprocessed = tf.keras.applications.mobilenet_v2.preprocess_input(
     tf.keras.layers.Lambda(lambda x: tf.cast(x, tf.float32))(resized))
 base = tf.keras.applications.MobileNetV2(
@@ -239,7 +239,7 @@ callbacks = [
         restore_best_weights=True, mode="max"),
     tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5,
         patience=2, min_lr=0.00002, verbose=1),
-    tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_best.keras",
+    tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_head_best.keras",
         monitor="val_accuracy", save_best_only=True, mode="max")
 ]
 print("Stage 1/2: training MobileNetV2 classification head.", flush=True)
@@ -261,15 +261,23 @@ fine_callbacks = [
         restore_best_weights=True, mode="max"),
     tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5,
         patience=2, min_lr=0.000001, verbose=1),
-    tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_best.keras",
+    tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_finetune_best.keras",
         monitor="val_accuracy", save_best_only=True, mode="max")
 ]
 history = model.fit(x_train, y_train, batch_size=64, epochs=25,
                     validation_data=(x_val, y_val), shuffle=True,
                     callbacks=fine_callbacks, verbose=2)
-best_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_best.keras")
-best_val = max(history.history.get("val_accuracy", [0.0]))
-print(f"MobileNetV2 best fine-tuning validation accuracy: {best_val:.4f}", flush=True)
+head_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_head_best.keras")
+head_loss, head_accuracy = head_model.evaluate(x_val, y_val, verbose=0)
+fine_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_finetune_best.keras")
+fine_loss, fine_accuracy = fine_model.evaluate(x_val, y_val, verbose=0)
+if head_accuracy >= fine_accuracy:
+    best_model, best_val = head_model, head_accuracy
+    print("Keeping the stronger frozen-backbone checkpoint.", flush=True)
+else:
+    best_model, best_val = fine_model, fine_accuracy
+    print("Keeping the stronger fine-tuned checkpoint.", flush=True)
+print(f"MobileNetV2 best validation accuracy: {best_val:.4f}", flush=True)
 
 converter = tf.lite.TFLiteConverter.from_keras_model(best_model)
 converter.optimizations = [tf.lite.Optimize.DEFAULT]
