@@ -1,6 +1,12 @@
 name: Train FlagBot MobileNetV2 experiment
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/train_flag_model_mobilenet.py"
+      - "scripts/external_flag_data.py"
+      - ".github/workflows/train-mobilenet.yml"
 
 permissions:
   contents: read
