@@ -5,6 +5,7 @@ import numpy as np
 import pycountry
 import tensorflow as tf
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+from external_flag_data import load_external_flag_sources
 
 SEED = 20261213
 random.seed(SEED)
@@ -72,26 +73,33 @@ def commons_flag_images(country):
             break
     return results
 
-# Each class gets the official FlagCDN image plus distinct Commons images.
-# Validation is split by source image, never by augmented copies of one image.
+# Start with clean canonical flag artwork. The GitHub country-flags
+# repository is a fallback if FlagCDN is unavailable.
 class_sources, names = [], []
 for country in pycountry.countries:
     code = country.alpha_2.lower()
     originals = []
-    try:
-        originals.append(load_rgb(download_bytes(f"https://flagcdn.com/w320/{code}.png")))
-    except Exception as exc:
-        print(f"FlagCDN unavailable for {code}: {exc}", flush=True)
+    for url in (
+        f"https://flagcdn.com/w320/{code}.png",
+        f"https://raw.githubusercontent.com/hampusborgos/country-flags/main/png250px/{code}.png",
+    ):
+        try:
+            originals.append(load_rgb(download_bytes(url)))
+            break
+        except Exception as exc:
+            print(f"Canonical source unavailable for {code} at {url}: {exc}", flush=True)
     originals.extend(commons_flag_images(country))
-    # Keep at least the canonical image. A class with one source is flagged
-    # for the conservative fallback split below.
     if not originals:
-        print(f"Skipping {code}: no usable source images", flush=True)
+        print(f"Skipping {code}: no usable canonical source", flush=True)
         continue
     class_sources.append(originals)
     names.append({"code": country.alpha_2.upper(), "name": country.name})
     if len(names) % 25 == 0:
         print(f"Prepared sources for {len(names)} country classes", flush=True)
+
+external_added = load_external_flag_sources(names, class_sources)
+print(f"Total original sources after external datasets: {sum(len(x) for x in class_sources)} "
+      f"(including {external_added} external photos/crops).", flush=True)
 
 if len(class_sources) < 180:
     raise SystemExit(f"Only prepared {len(class_sources)} country classes; refusing incomplete training.")
@@ -174,25 +182,27 @@ def make_negative():
 # identical augmented copies of a source photo leaking into both splits.
 x_train, y_train, x_val, y_val = [], [], [], []
 for idx, originals in enumerate(class_sources):
+    # Cap sources per class to keep GitHub-hosted training memory predictable.
+    # Prefer many independent photos over dozens of near-identical augmentations.
     order = list(range(len(originals)))
     random.shuffle(order)
+    order = order[:40]
     if len(order) >= 2:
         val_ids = set(order[:max(1, int(round(len(order) * 0.20)))])
-        if len(val_ids) == len(order):
-            val_ids.remove(order[-1])
     else:
-        # With only one available original, hold out a deterministic alternate
-        # rendering. This limitation is reported so its score isn't overstated.
         val_ids = set()
-    for source_id, source in enumerate(originals):
+    for source_id in order:
+        source = originals[source_id]
         target_x, target_y = (x_val, y_val) if source_id in val_ids else (x_train, y_train)
-        count = 16 if source_id in val_ids else 64
+        count = 1 if source_id in val_ids else 2
         for _ in range(count):
             target_x.append(augment_flag(source, strong=source_id in val_ids))
             target_y.append(idx)
     if not val_ids:
-        # Single-source class: reserve a separate augmented validation batch.
-        for _ in range(12):
+        # Single-source class: validation is augmented from the same canonical
+        # image; the log calls this out so this score is not mistaken for a
+        # fully independent real-photo test.
+        for _ in range(2):
             x_val.append(augment_flag(originals[0], strong=True))
             y_val.append(idx)
     if (idx + 1) % 25 == 0:
