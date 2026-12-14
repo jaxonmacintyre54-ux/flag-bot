@@ -268,9 +268,9 @@ fine_callbacks = [
 history = model.fit(x_train, y_train, batch_size=64, epochs=25,
                     validation_data=(x_val, y_val), shuffle=True,
                     callbacks=fine_callbacks, verbose=2)
-head_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_head_best.keras")
+head_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_head_best.keras", safe_mode=False)
 head_loss, head_accuracy = head_model.evaluate(x_val, y_val, verbose=0)
-fine_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_finetune_best.keras")
+fine_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_finetune_best.keras", safe_mode=False)
 fine_loss, fine_accuracy = fine_model.evaluate(x_val, y_val, verbose=0)
 if head_accuracy >= fine_accuracy:
     best_model, best_val = head_model, head_accuracy
