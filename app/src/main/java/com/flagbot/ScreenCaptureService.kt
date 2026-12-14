@@ -52,6 +52,8 @@ class ScreenCaptureService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     @Volatile private var processing = false
+    private var latestFrameBitmap: Bitmap? = null
+    private var scanTicker: Runnable? = null
     private var frameCount = 0
     private var lastSentResult = ""
     private var lastSentAtMs = 0L
@@ -367,58 +369,36 @@ class ScreenCaptureService : Service() {
         val height = metrics.heightPixels.coerceAtLeast(1)
         // A 720px-wide capture is enough for locating a flag and greatly
         // reduces the CPU cost of copying every screen pixel on each frame.
-        val captureWidth = width.coerceAtMost(720)
+        val captureWidth = width.coerceAtMost(1080)
         val captureHeight = (height * captureWidth.toFloat() / width).toInt().coerceAtLeast(1)
         imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
         imageReader!!.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-            frameCount++
-            if (frameCount == 1) sendResult("Screen capture working. Preparing flag scan...", 0f)
-            if (processing) {
-                image.close()
-                return@setOnImageAvailableListener
-            }
-
-            processing = true
-            var bitmap: Bitmap? = null
             try {
-                bitmap = rgbaImageToBitmap(image)
-                image.close()
-                val result = detectFlag(bitmap!!)
-                if (result != null) {
-                    val margin = result.score - lastRunnerUpScore
-                    // A very clear prediction can be reported immediately. Blurrier
-                    // early frames need two matching scans to avoid a false country.
-                    val instantMatch = result.score >= 0.72f && margin >= 0.18f
-                    val earlyMatch = result.score >= 0.34f && margin >= 0.06f
-                    if (earlyMatch || instantMatch) {
-                        recentMatches.add(result)
-                        while (recentMatches.size > 3) recentMatches.removeAt(0)
-                        val sameFlag = recentMatches.filter { it.label.code == result.label.code }
-                        if (instantMatch || sameFlag.size >= 2) {
-                            val confirmed = sameFlag.lastOrNull() ?: result
-                            val averagedScore = if (sameFlag.isNotEmpty())
-                                sameFlag.map { it.score }.average().toFloat() else result.score
-                            sendResult("Flag detected: ${confirmed.label.name} (${confirmed.label.code})", averagedScore)
-                        } else {
-                            sendResult("Checking possible flag across frames...", result.score)
-                        }
-                    } else {
-                        recentMatches.clear()
-                        sendResult("Scanning the entire screen for a flag...", result.score)
-                    }
-                } else {
-                    recentMatches.clear()
-                    sendResult("Scanning the entire screen for a flag...", 0f)
-                }
+                val fresh = rgbaImageToBitmap(image)
+                val previous = latestFrameBitmap
+                latestFrameBitmap = fresh
+                previous?.recycle()
+                frameCount++
+                if (frameCount == 1) sendResult("Screen capture working. Preparing continuous flag scan...", 0f)
             } catch (e: Exception) {
-                Log.e(TAG, "Frame analysis failed", e)
-                sendResult("Frame error: ${e.localizedMessage ?: e.javaClass.simpleName}", 0f)
+                Log.e(TAG, "Could not refresh captured frame", e)
             } finally {
-                bitmap?.recycle()
-                processing = false
+                image.close()
             }
         }, captureHandler)
+
+        // ImageReader callbacks can pause when the screen is visually unchanged.
+        // Re-run detection against the latest captured image on a steady timer.
+        scanTicker = object : Runnable {
+            override fun run() {
+                analyzeLatestFrame()
+                captureHandler?.postDelayed(this, 180L)
+            }
+        }
+        captureHandler?.postDelayed(scanTicker!!, 180L)
+
+
 
         projection!!.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
@@ -434,6 +414,46 @@ class ScreenCaptureService : Service() {
             imageReader!!.surface, null, captureHandler
         ) ?: throw IllegalStateException("Virtual display creation failed")
         sendResult("Screen capture active. Scanning the entire screen...", 0f)
+    }
+
+    private fun analyzeLatestFrame() {
+        if (processing) return
+        val source = latestFrameBitmap ?: return
+        val bitmap = try { source.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { return }
+        processing = true
+        try {
+            val result = detectFlag(bitmap)
+            if (result != null) {
+                val margin = result.score - lastRunnerUpScore
+                val instantMatch = result.score >= 0.72f && margin >= 0.18f
+                val earlyMatch = result.score >= 0.34f && margin >= 0.06f
+                if (earlyMatch || instantMatch) {
+                    recentMatches.add(result)
+                    while (recentMatches.size > 3) recentMatches.removeAt(0)
+                    val sameFlag = recentMatches.filter { it.label.code == result.label.code }
+                    if (instantMatch || sameFlag.size >= 2) {
+                        val confirmed = sameFlag.lastOrNull() ?: result
+                        val averagedScore = if (sameFlag.isNotEmpty())
+                            sameFlag.map { it.score }.average().toFloat() else result.score
+                        sendResult("Flag detected: ${confirmed.label.name} (${confirmed.label.code})", averagedScore)
+                    } else {
+                        sendResult("Checking possible flag across frames...", result.score)
+                    }
+                } else {
+                    recentMatches.clear()
+                    sendResult("Scanning the entire screen for a flag...", result.score)
+                }
+            } else {
+                recentMatches.clear()
+                sendResult("Scanning the entire screen for a flag...", 0f)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Frame analysis failed", e)
+            sendResult("Frame error: ${e.localizedMessage ?: e.javaClass.simpleName}", 0f)
+        } finally {
+            bitmap.recycle()
+            processing = false
+        }
     }
 
     // First pass: a small, deterministic coarse scan. Later frames stay locked
@@ -463,45 +483,54 @@ class ScreenCaptureService : Service() {
         // Keep fallback windows in the real-world shape of a flag.
         // Screen coordinates are normalized independently, so on a portrait
         // display cropH must account for the screen's pixel aspect ratio.
-        val cropW = (roiW * 0.78f).coerceAtLeast(0.18f)
         val screenAspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-        val cropH = (cropW * screenAspect / 1.5f).coerceAtMost(roiH * 0.86f)
-        val centerL = roiL + (roiW - cropW) * 0.5f
-        val centerT = roiT + (roiH - cropH) * 0.5f
-        val candidates = arrayOf(
-            0f to 0f, -0.16f to 0f, 0.16f to 0f,
-            0f to -0.12f, 0f to 0.12f,
-            -0.12f to -0.08f, 0.12f to 0.08f
+        // Multi-scale "zoom" search: test progressively tighter flag-shaped
+        // windows across the whole screen, so small on-screen flags are not missed.
+        val scales = floatArrayOf(0.72f, 0.50f, 0.34f, 0.23f)
+        val positions = arrayOf(
+            0.50f to 0.50f, 0.25f to 0.50f, 0.75f to 0.50f,
+            0.50f to 0.25f, 0.50f to 0.75f,
+            0.25f to 0.25f, 0.75f to 0.25f,
+            0.25f to 0.75f, 0.75f to 0.75f
         )
         var best: Match? = null
         var bestQuality = -1f
         var bestRunnerUp = 0f
-        var bestL = centerL
-        var bestT = centerT
-        for ((dx, dy) in candidates) {
-            val left = (centerL + dx * roiW).coerceIn(roiL, roiL + roiW - cropW)
-            val top = (centerT + dy * roiH).coerceIn(roiT, roiT + roiH - cropH)
-            setQuad(left, top, cropW, cropH)
-            val found = classifyCurrentQuad(bitmap) ?: continue
-            val margin = found.score - lastRunnerUpScore
-            val quality = found.score + margin * 0.6f
-            if (quality > bestQuality) {
-                bestQuality = quality
-                best = found
-                bestRunnerUp = lastRunnerUpScore
-                bestL = left
-                bestT = top
+        var bestL = roiL
+        var bestT = roiT
+        var bestW = roiW
+        var bestH = roiH
+        for (scale in scales) {
+            val cropW = (roiW * scale).coerceAtLeast(0.12f)
+            val cropH = (cropW * screenAspect / 1.5f).coerceAtMost(roiH * 0.90f)
+            if (cropH <= 0f) continue
+            for ((cx, cy) in positions) {
+                val left = (roiL + cx * roiW - cropW * 0.5f).coerceIn(roiL, roiL + roiW - cropW)
+                val top = (roiT + cy * roiH - cropH * 0.5f).coerceIn(roiT, roiT + roiH - cropH)
+                setQuad(left, top, cropW, cropH)
+                val found = classifyCurrentQuad(bitmap) ?: continue
+                val margin = found.score - lastRunnerUpScore
+                val quality = found.score + margin * 0.6f
+                if (quality > bestQuality) {
+                    bestQuality = quality
+                    best = found
+                    bestRunnerUp = lastRunnerUpScore
+                    bestL = left
+                    bestT = top
+                    bestW = cropW
+                    bestH = cropH
+                }
             }
         }
         if (best != null && best.score >= 0.30f &&
             best.score - bestRunnerUp >= 0.045f) {
             trackedL = bestL
             trackedT = bestT
-            trackedR = bestL + cropW
-            trackedB = bestT + cropH
+            trackedR = bestL + bestW
+            trackedB = bestT + bestH
             hasTrackedBounds = true
             lastRunnerUpScore = bestRunnerUp
-            setQuad(bestL, bestT, cropW, cropH)
+            setQuad(bestL, bestT, bestW, bestH)
             applyTrackedBox(bitmap)
         } else {
             return null
@@ -684,6 +713,10 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopCapture() {
+        scanTicker?.let { captureHandler?.removeCallbacks(it) }
+        scanTicker = null
+        latestFrameBitmap?.recycle()
+        latestFrameBitmap = null
         hideScanBox()
         try { virtualDisplay?.release() } catch (_: Exception) {}
         virtualDisplay = null
