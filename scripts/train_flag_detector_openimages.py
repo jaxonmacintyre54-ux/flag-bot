@@ -8,7 +8,9 @@ import random
 import numpy as np
 import cv2
 import tensorflow as tf
+import fiftyone as fo
 import fiftyone.zoo as foz
+from fiftyone.utils.openimages import get_classes, get_segmentation_classes
 from pathlib import Path
 
 SEED = 20261215
@@ -21,6 +23,10 @@ FLAG_FIELDS = ("detections", "segmentations")
 
 def load_open_images(split, limit, dataset_name):
     print(f"Loading Open Images V6 {split}: Flag boxes/masks, up to {limit} images...", flush=True)
+    # Remove partial datasets left by earlier attempts so changed label types are reloaded.
+    if dataset_name in fo.list_datasets():
+        print(f"Deleting stale FiftyOne dataset {dataset_name}", flush=True)
+        fo.delete_dataset(dataset_name)
     dataset = foz.load_zoo_dataset(
         "open-images-v6",
         split=split,
@@ -48,7 +54,10 @@ def load_open_images(split, limit, dataset_name):
                 box = tuple(float(v) for v in box)
                 if box[2] <= 0.01 or box[3] <= 0.01:
                     continue
-                records.append((sample.filepath, box))
+                image_path = sample.filepath
+                if not Path(image_path).is_file() or cv2.imread(image_path) is None:
+                    continue
+                records.append((image_path, box))
     print(
         f"Open Images {split}: {len(records)} usable flag boxes from {len(dataset)} images; "
         f"loaded label fields: {label_counts}.",
@@ -170,8 +179,15 @@ def detector_loss(y_true, y_pred):
     corner = tf.reduce_mean(tf.square(y_true[:, :8] - y_pred[:, :8]), axis=1)
     return confidence + 4.0 * corner * y_true[:, 8]
 
-train_records = load_open_images("train", 5000, "flagbot-open-images-v6-flag-train")
-val_records = load_open_images("validation", 1000, "flagbot-open-images-v6-flag-validation")
+boxable_classes = set(get_classes(version="v6"))
+segmentation_classes = set(get_segmentation_classes(version="v6"))
+print(f"Open Images V6 class check: Flag in boxable={('Flag' in boxable_classes)}, "
+      f"Flag in segmentation={('Flag' in segmentation_classes)}", flush=True)
+if "Flag" not in boxable_classes and "Flag" not in segmentation_classes:
+    raise RuntimeError("Open Images V6 does not expose a class named 'Flag' in its annotation class lists.")
+
+train_records = load_open_images("train", 5000, "flagbot-open-images-v6-flag-train-fresh")
+val_records = load_open_images("validation", 1000, "flagbot-open-images-v6-flag-validation-fresh")
 if len(train_records) < 500:
     raise RuntimeError(f"Only {len(train_records)} Open Images training flag boxes; refusing weak detector training.")
 if len(val_records) < 50:
