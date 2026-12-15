@@ -394,16 +394,15 @@ class ScreenCaptureService : Service() {
             }
         }, captureHandler)
 
-        // ImageReader callbacks can pause when the screen is visually unchanged.
-        // The ticker only checks whether a new frame arrived; analyzeLatestFrame
-        // skips unchanged frames, avoiding repeated inference on identical pixels.
+        // Poll frequently; processing remains serialized by the processing guard.
+        // acquireLatestImage keeps capture fresh rather than building a queue of stale frames.
         scanTicker = object : Runnable {
             override fun run() {
                 analyzeLatestFrame()
-                captureHandler?.postDelayed(this, 180L)
+                captureHandler?.postDelayed(this, 100L)
             }
         }
-        captureHandler?.postDelayed(scanTicker!!, 180L)
+        captureHandler?.postDelayed(scanTicker!!, 100L)
 
 
 
@@ -566,6 +565,11 @@ class ScreenCaptureService : Service() {
         var bestXs: FloatArray? = null
         var bestYs: FloatArray? = null
 
+        // Bulk-read the frame once. Bitmap.getPixel inside hundreds of thousands
+        // of inner-loop iterations is substantially slower on Android.
+        val framePixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(framePixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+
         for (cy in yCenters) {
             for (cx in xCenters) {
                 val left = (roiL + cx * roiW - tileW * 0.5f)
@@ -580,7 +584,7 @@ class ScreenCaptureService : Service() {
                     for (x in 0 until 160) {
                         val sx = ((left + (x + 0.5f) / 160f * tileW) * bitmap.width)
                             .toInt().coerceIn(0, bitmap.width - 1)
-                        val color = bitmap.getPixel(sx, sy)
+                        val color = framePixels[sy * bitmap.width + sx]
                         input.putFloat(((color shr 16) and 255) / 255f)
                         input.putFloat(((color shr 8) and 255) / 255f)
                         input.putFloat((color and 255) / 255f)
