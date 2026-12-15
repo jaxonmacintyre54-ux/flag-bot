@@ -15,6 +15,18 @@ permissions:
 jobs:
   train-detector:
     runs-on: ubuntu-latest
+    env:
+      FIFTYONE_DATABASE_URI: mongodb://localhost:27017
+    services:
+      mongodb:
+        image: mongo:6
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
