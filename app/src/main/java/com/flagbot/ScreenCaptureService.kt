@@ -72,6 +72,10 @@ class ScreenCaptureService : Service() {
     private var scanHeightPercent = 100
     private val quadX = floatArrayOf(0f, 1f, 1f, 0f)
     private val quadY = floatArrayOf(0f, 0f, 1f, 1f)
+    // Temporal smoothing keeps the overlay from snapping between nearby detections.
+    private val smoothQuadX = FloatArray(4)
+    private val smoothQuadY = FloatArray(4)
+    private var hasSmoothQuad = false
     private var labels: List<FlagLabel> = emptyList()
     private var model: Interpreter? = null
     private var detector: Interpreter? = null
@@ -354,6 +358,7 @@ class ScreenCaptureService : Service() {
         scanBoxParams = null
         windowManager = null
         hasTrackedBounds = false
+        hasSmoothQuad = false
     }
 
     private fun startCapture(resultCode: Int, data: Intent) {
@@ -395,7 +400,7 @@ class ScreenCaptureService : Service() {
         scanTicker = object : Runnable {
             override fun run() {
                 analyzeLatestFrame()
-                captureHandler?.postDelayed(this, 120L)
+                captureHandler?.postDelayed(this, 180L)
             }
         }
         captureHandler?.postDelayed(scanTicker!!, 180L)
@@ -419,7 +424,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun analyzeLatestFrame() {
-        if (processing || frameCount == processedFrameCount) return
+        if (processing) return
         val bitmap = latestFrameBitmap ?: return
         processedFrameCount = frameCount
         processing = true
@@ -655,9 +660,24 @@ class ScreenCaptureService : Service() {
     }
 
     private fun applyTrackedQuad() {
-        val xs = quadX.copyOf()
-        val ys = quadY.copyOf()
-        val dm = resources.displayMetrics
+        // Smooth movement instead of drawing every raw detector prediction.
+        // The first valid detection locks immediately; later detections ease
+        // toward the new position to prevent visible jitter.
+        val alpha = 0.28f
+        if (!hasSmoothQuad) {
+            for (i in 0..3) {
+                smoothQuadX[i] = quadX[i]
+                smoothQuadY[i] = quadY[i]
+            }
+            hasSmoothQuad = true
+        } else {
+            for (i in 0..3) {
+                smoothQuadX[i] += (quadX[i] - smoothQuadX[i]) * alpha
+                smoothQuadY[i] += (quadY[i] - smoothQuadY[i]) * alpha
+            }
+        }
+        val xs = smoothQuadX.copyOf()
+        val ys = smoothQuadY.copyOf()
         scanBoxView?.post { scanBoxView?.setAutoQuad(xs, ys) }
     }
 
