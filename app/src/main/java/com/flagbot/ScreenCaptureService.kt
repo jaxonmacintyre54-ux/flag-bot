@@ -55,6 +55,7 @@ class ScreenCaptureService : Service() {
     private var latestFrameBitmap: Bitmap? = null
     private var scanTicker: Runnable? = null
     private var frameCount = 0
+    private var processedFrameCount = 0
     private var lastSentResult = ""
     private var lastSentAtMs = 0L
     private var hasTrackedBounds = false
@@ -389,7 +390,8 @@ class ScreenCaptureService : Service() {
         }, captureHandler)
 
         // ImageReader callbacks can pause when the screen is visually unchanged.
-        // Re-run detection against the latest captured image on a steady timer.
+        // The ticker only checks whether a new frame arrived; analyzeLatestFrame
+        // skips unchanged frames, avoiding repeated inference on identical pixels.
         scanTicker = object : Runnable {
             override fun run() {
                 analyzeLatestFrame()
@@ -417,9 +419,9 @@ class ScreenCaptureService : Service() {
     }
 
     private fun analyzeLatestFrame() {
-        if (processing) return
-        val source = latestFrameBitmap ?: return
-        val bitmap = try { source.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { return }
+        if (processing || frameCount == processedFrameCount) return
+        val bitmap = latestFrameBitmap ?: return
+        processedFrameCount = frameCount
         processing = true
         try {
             val result = detectFlag(bitmap)
@@ -451,7 +453,6 @@ class ScreenCaptureService : Service() {
             Log.e(TAG, "Frame analysis failed", e)
             sendResult("Frame error: ${e.localizedMessage ?: e.javaClass.simpleName}", 0f)
         } finally {
-            bitmap.recycle()
             processing = false
         }
     }
