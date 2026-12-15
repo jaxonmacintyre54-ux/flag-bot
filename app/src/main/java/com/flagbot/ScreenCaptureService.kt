@@ -395,7 +395,7 @@ class ScreenCaptureService : Service() {
         scanTicker = object : Runnable {
             override fun run() {
                 analyzeLatestFrame()
-                captureHandler?.postDelayed(this, 180L)
+                captureHandler?.postDelayed(this, 120L)
             }
         }
         captureHandler?.postDelayed(scanTicker!!, 180L)
@@ -487,10 +487,11 @@ class ScreenCaptureService : Service() {
         val screenAspect = bitmap.width.toFloat() / bitmap.height.toFloat()
         // Multi-scale "zoom" search: test progressively tighter flag-shaped
         // windows across the whole screen, so small on-screen flags are not missed.
-        val scales = floatArrayOf(0.72f, 0.45f, 0.25f)
+        val scales = floatArrayOf(0.78f, 0.56f, 0.38f)
         val positions = arrayOf(
-            0.50f to 0.50f, 0.25f to 0.50f, 0.75f to 0.50f,
-            0.50f to 0.25f, 0.50f to 0.75f
+            0.20f to 0.20f, 0.50f to 0.20f, 0.80f to 0.20f,
+            0.20f to 0.50f, 0.50f to 0.50f, 0.80f to 0.50f,
+            0.20f to 0.80f, 0.50f to 0.80f, 0.80f to 0.80f
         )
         var best: Match? = null
         var bestQuality = -1f
@@ -539,6 +540,10 @@ class ScreenCaptureService : Service() {
 
     // Predicts the four flag corners directly from a downscaled full-screen frame.
     // The existing country classifier then examines only the detected quadrilateral.
+    // Aggressive tiled scan: split the selected screen region into overlapping
+    // windows so small flags are not reduced to a handful of pixels in one
+    // whole-screen prediction. Run the lightweight corner detector on each
+    // window, then classify only the strongest valid candidate.
     private fun detectWithCornerModel(bitmap: Bitmap): Match? {
         val net = detector ?: return null
         val input = detectorInput ?: return null
@@ -547,61 +552,103 @@ class ScreenCaptureService : Service() {
         val roiT = scanTopPercent / 100f
         val roiW = scanWidthPercent / 100f
         val roiH = scanHeightPercent / 100f
-        input.rewind()
-        for (y in 0 until 160) {
-            val sy = ((roiT + (y + 0.5f) / 160f * roiH) * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-            for (x in 0 until 160) {
-                val sx = ((roiL + (x + 0.5f) / 160f * roiW) * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-                val color = bitmap.getPixel(sx, sy)
-                input.putFloat(((color shr 16) and 255) / 255f)
-                input.putFloat(((color shr 8) and 255) / 255f)
-                input.putFloat((color and 255) / 255f)
+
+        val tileW = (roiW * 0.62f).coerceAtMost(roiW)
+        val tileH = (roiH * 0.28f).coerceAtMost(roiH)
+        val xCenters = floatArrayOf(0.20f, 0.50f, 0.80f)
+        val yCenters = floatArrayOf(0.14f, 0.38f, 0.62f, 0.86f)
+        var bestConfidence = 0.38f
+        var bestXs: FloatArray? = null
+        var bestYs: FloatArray? = null
+
+        for (cy in yCenters) {
+            for (cx in xCenters) {
+                val left = (roiL + cx * roiW - tileW * 0.5f)
+                    .coerceIn(roiL, roiL + roiW - tileW)
+                val top = (roiT + cy * roiH - tileH * 0.5f)
+                    .coerceIn(roiT, roiT + roiH - tileH)
+
+                input.rewind()
+                for (y in 0 until 160) {
+                    val sy = ((top + (y + 0.5f) / 160f * tileH) * bitmap.height)
+                        .toInt().coerceIn(0, bitmap.height - 1)
+                    for (x in 0 until 160) {
+                        val sx = ((left + (x + 0.5f) / 160f * tileW) * bitmap.width)
+                            .toInt().coerceIn(0, bitmap.width - 1)
+                        val color = bitmap.getPixel(sx, sy)
+                        input.putFloat(((color shr 16) and 255) / 255f)
+                        input.putFloat(((color shr 8) and 255) / 255f)
+                        input.putFloat((color and 255) / 255f)
+                    }
+                }
+                input.rewind()
+                net.run(input, output)
+                val p = output[0]
+                val confidence = p[8]
+                if (confidence <= bestConfidence) continue
+
+                val xs = FloatArray(4) {
+                    (left + p[it * 2].coerceIn(0f, 1f) * tileW).coerceIn(0f, 1f)
+                }
+                val ys = FloatArray(4) {
+                    (top + p[it * 2 + 1].coerceIn(0f, 1f) * tileH).coerceIn(0f, 1f)
+                }
+                val minX = xs.minOrNull() ?: continue
+                val maxX = xs.maxOrNull() ?: continue
+                val minY = ys.minOrNull() ?: continue
+                val maxY = ys.maxOrNull() ?: continue
+                val area = (maxX - minX) * (maxY - minY)
+                val pixelAspect = (maxX - minX) * bitmap.width /
+                    ((maxY - minY) * bitmap.height).coerceAtLeast(1e-6f)
+                if (area < 0.0035f || area > 0.65f ||
+                    pixelAspect !in 1.05f..2.65f) continue
+
+                var turnSign = 0f
+                var valid = true
+                for (i in 0..3) {
+                    val j = (i + 1) % 4
+                    val k = (i + 2) % 4
+                    val cross = (xs[j] - xs[i]) * (ys[k] - ys[j]) -
+                        (ys[j] - ys[i]) * (xs[k] - xs[j])
+                    if (kotlin.math.abs(cross) < 0.00005f) {
+                        valid = false
+                        break
+                    }
+                    if (turnSign == 0f) turnSign = kotlin.math.sign(cross)
+                    else if (kotlin.math.sign(cross) != turnSign) {
+                        valid = false
+                        break
+                    }
+                }
+                if (!valid) continue
+                for (i in 0..3) {
+                    val j = (i + 1) % 4
+                    val dx = xs[j] - xs[i]
+                    val dy = ys[j] - ys[i]
+                    if (dx * dx + dy * dy < 0.00025f) valid = false
+                }
+                if (!valid) continue
+
+                bestConfidence = confidence
+                bestXs = xs
+                bestYs = ys
             }
         }
-        input.rewind()
-        net.run(input, output)
-        val p = output[0]
-        val confidence = p[8]
-        if (confidence < 0.58f) return null
-        val xs = FloatArray(4) { (roiL + p[it * 2].coerceIn(0f, 1f) * roiW).coerceIn(0f, 1f) }
-        val ys = FloatArray(4) { (roiT + p[it * 2 + 1].coerceIn(0f, 1f) * roiH).coerceIn(0f, 1f) }
-        if ((0..3).any { xs[it] < 0.01f || xs[it] > 0.99f || ys[it] < 0.01f || ys[it] > 0.99f }) return null
-        val minX = xs.minOrNull() ?: return null
-        val maxX = xs.maxOrNull() ?: return null
-        val minY = ys.minOrNull() ?: return null
-        val maxY = ys.maxOrNull() ?: return null
-        val area = (maxX - minX) * (maxY - minY)
-        val pixelAspect = (maxX - minX) * bitmap.width /
-            ((maxY - minY) * bitmap.height).coerceAtLeast(1e-6f)
-        // Reject screen-sized/tall quadrilaterals: ordinary national flags
-        // are wider than they are tall. This prevents background being boxed.
-        if (area < 0.008f || area > 0.55f || pixelAspect !in 1.15f..2.25f) return null
-        // Reject crossed, collapsed or badly ordered corner predictions.
-        // A valid quadrilateral must keep the same cross-product sign at each turn.
-        var turnSign = 0f
-        for (i in 0..3) {
-            val j = (i + 1) % 4
-            val k = (i + 2) % 4
-            val cross = (xs[j] - xs[i]) * (ys[k] - ys[j]) -
-                (ys[j] - ys[i]) * (xs[k] - xs[j])
-            if (kotlin.math.abs(cross) < 0.00008f) return null
-            if (turnSign == 0f) turnSign = kotlin.math.sign(cross)
-            else if (kotlin.math.sign(cross) != turnSign) return null
-        }
-        for (i in 0..3) {
-            val j = (i + 1) % 4
-            val dx = xs[j] - xs[i]
-            val dy = ys[j] - ys[i]
-            if (dx * dx + dy * dy < 0.0004f) return null
-        }
 
+        val xs = bestXs ?: return null
+        val ys = bestYs ?: return null
         for (i in 0..3) {
             quadX[i] = xs[i]
             quadY[i] = ys[i]
         }
         val match = classifyCurrentQuad(bitmap) ?: return null
-        if (match.score < 0.30f || match.score - lastRunnerUpScore < 0.045f) return null
-        trackedL = minX; trackedT = minY; trackedR = maxX; trackedB = maxY
+        if (match.score < 0.24f ||
+            match.score - lastRunnerUpScore < 0.025f) return null
+
+        trackedL = xs.minOrNull() ?: return null
+        trackedT = ys.minOrNull() ?: return null
+        trackedR = xs.maxOrNull() ?: return null
+        trackedB = ys.maxOrNull() ?: return null
         hasTrackedBounds = true
         applyTrackedQuad()
         return match
