@@ -22,7 +22,7 @@ ASSET = "app/src/main/assets/flag_detector.tflite"
 FLAG_FIELDS = ("detections", "segmentations")
 
 def load_open_images(split, limit, dataset_name):
-    print(f"Loading Open Images V6 {split}: Flag boxes/masks, up to {limit} images...", flush=True)
+    print(f"Loading Open Images V6 {split}: Flag bounding boxes, up to {limit} images...", flush=True)
     # Remove partial datasets left by earlier attempts so changed label types are reloaded.
     if dataset_name in fo.list_datasets():
         print(f"Deleting stale FiftyOne dataset {dataset_name}", flush=True)
