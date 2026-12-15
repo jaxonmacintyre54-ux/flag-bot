@@ -317,7 +317,8 @@ class PerClassReport(tf.keras.callbacks.Callback):
         support = matrix.sum(axis=1)
         correct = matrix.diagonal()
         rows = [(i, 100.0 * correct[i] / support[i], int(support[i]))
-                for i in range(len(self.class_names))\n                if support[i] > 0 and self.class_names[i] != "No flag / other"]
+                for i in range(len(self.class_names))
+                if support[i] > 0 and self.class_names[i] != "No flag / other"]
         if not rows:
             print("Per-flag report: no validation examples available.", flush=True)
             return
