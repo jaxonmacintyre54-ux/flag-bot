@@ -1,6 +1,10 @@
 name: Audit Flag Dataset Folder Outliers
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/audit_flag_folder_outliers.py'
+      - '.github/workflows/audit-flag-folder-outliers.yml'
 permissions:
   contents: read
 jobs:
