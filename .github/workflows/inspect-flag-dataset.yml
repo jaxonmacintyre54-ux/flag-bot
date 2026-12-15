@@ -20,6 +20,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Restore Kaggle flag dataset cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/kagglehub
+          key: flagbot-kaggle-country-flags-wild-${{ runner.os }}-v1
+          restore-keys: |
+            flagbot-kaggle-country-flags-wild-${{ runner.os }}-
       - name: Install inspection dependencies
         run: python -m pip install --quiet kagglehub pycountry
       - name: Download and inspect dataset labels
