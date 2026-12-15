@@ -17,6 +17,16 @@ import pycountry
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 MAX_EXTERNAL_PER_CLASS = 80
 
+def load_numeric_class_map():
+    """Load the reviewed folder-number to ISO-2 map for the Kaggle dataset."""
+    map_path = Path(__file__).resolve().parent.parent / "data" / "class_id_map.json"
+    try:
+        data = json.loads(map_path.read_text(encoding="utf-8"))
+        return {str(folder): code for folder, code in data.get("classes", {}).items()}
+    except Exception as exc:
+        print(f"Numeric Kaggle class map unavailable: {exc}", flush=True)
+        return {}
+
 ALIASES = {
     "usa": "US", "united states of america": "US",
     "uk": "GB", "united kingdom": "GB", "great britain": "GB",
@@ -103,7 +113,7 @@ def load_external_flag_sources(names, class_sources):
                 print(f"Skipping annotation file {annotation_file.name}: {exc}", flush=True)
         return count
 
-    def scan_folders(root):
+    def scan_folders(root, numeric_class_map=None):
         count = 0
         root = Path(root)
         for path in root.rglob("*"):
@@ -112,8 +122,11 @@ def load_external_flag_sources(names, class_sources):
             parents = list(path.parents)
             if any(p.name.lower() in {"test", "testing", "test_images", "testset"} for p in parents):
                 continue
-            candidates = [path.parent.name, path.parent.parent.name if len(parents) > 1 else "", path.stem]
-            code = next((country_code(v) for v in candidates if country_code(v)), None)
+            folder_id = path.parent.name
+            code = country_code((numeric_class_map or {}).get(folder_id)) if folder_id.isdigit() else None
+            if not code:
+                candidates = [folder_id, path.parent.parent.name if len(parents) > 1 else "", path.stem]
+                code = next((country_code(v) for v in candidates if country_code(v)), None)
             if code:
                 before = sum(added)
                 add_image(path, code)
@@ -160,11 +173,17 @@ def load_external_flag_sources(names, class_sources):
         roots.append(("FlagDetSeg", Path(flagdetseg_dir)))
 
     total = 0
+    numeric_class_map = load_numeric_class_map()
+    if numeric_class_map:
+        print(f"Kaggle numeric folder map loaded: {len(numeric_class_map)} labeled folders; "
+              f"{224 - len(numeric_class_map)} intentionally unmapped.", flush=True)
     for source_name, root in roots:
         before = sum(added)
         coco_count = scan_coco(root)
         csv_count = scan_csv(root)
-        folder_count = scan_folders(root)
+        folder_count = scan_folders(
+            root, numeric_class_map if source_name == "Kaggle" else None
+        )
         source_added = sum(added) - before
         total += source_added
         print(f"{source_name}: added {source_added} country-labeled photo crops/images "
