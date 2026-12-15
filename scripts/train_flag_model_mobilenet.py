@@ -228,6 +228,63 @@ x_train, y_train = x_train[train_order], y_train[train_order]
 x_val, y_val = x_val[val_order], y_val[val_order]
 print(f"Dataset: {len(x_train)} train, {len(x_val)} validation, {len(names)} classes, {W}x{H}.", flush=True)
 
+class PerClassConfusion(tf.keras.metrics.Metric):
+    """Accumulate validation confusion counts during the existing model pass."""
+    def __init__(self, num_classes, class_names, name="per_class_confusion", **kwargs):
+        super().__init__(name=name, **kwargs)
+        self.num_classes = num_classes
+        self.class_names = class_names
+        self.matrix = self.add_weight(
+            name="matrix", shape=(num_classes, num_classes),
+            initializer="zeros", dtype=tf.int64)
+
+    def update_state(self, y_true, y_pred, sample_weight=None):
+        truth = tf.cast(tf.reshape(y_true, [-1]), tf.int32)
+        predicted = tf.argmax(y_pred, axis=-1, output_type=tf.int32)
+        counts = tf.math.confusion_matrix(
+            truth, predicted, num_classes=self.num_classes, dtype=tf.int64)
+        self.matrix.assign_add(counts)
+
+    def result(self):
+        # Scalar metric required by Keras; detailed rows are printed by callback.
+        total = tf.reduce_sum(self.matrix)
+        correct = tf.linalg.trace(self.matrix)
+        return tf.math.divide_no_nan(tf.cast(correct, tf.float32),
+                                     tf.cast(total, tf.float32))
+
+
+class PerClassReport(tf.keras.callbacks.Callback):
+    """Print best/worst class recall from the same validation predictions."""
+    def __init__(self, tracker, class_names):
+        super().__init__()
+        self.tracker = tracker
+        self.class_names = class_names
+
+    def on_epoch_end(self, epoch, logs=None):
+        matrix = self.tracker.matrix.numpy()
+        support = matrix.sum(axis=1)
+        correct = matrix.diagonal()
+        rows = [(i, 100.0 * correct[i] / support[i], int(support[i]))
+                for i in range(len(self.class_names)) if support[i] > 0]
+        if not rows:
+            print("Per-flag report: no validation examples available.", flush=True)
+            return
+        rows.sort(key=lambda row: (-row[1], self.class_names[row[0]]))
+        def line(row):
+            idx, score, count = row
+            return f"  {self.class_names[idx]}: {score:.1f}% ({int(correct[idx])}/{count})"
+        print("Per-flag validation recall — TOP 10:", flush=True)
+        for row in rows[:10]:
+            print(line(row), flush=True)
+        print("Per-flag validation recall — BOTTOM 10:", flush=True)
+        for row in sorted(rows, key=lambda row: (row[1], self.class_names[row[0]]))[:10]:
+            print(line(row), flush=True)
+        low = [row for row in rows if row[1] < 50.0]
+        print(f"Flags below 50% validation recall: {len(low)}", flush=True)
+        for row in sorted(low, key=lambda row: (row[1], self.class_names[row[0]])):
+            print(line(row), flush=True)
+
+
 inputs = tf.keras.Input(shape=(H, W, 3), dtype=tf.uint8)
 resized = tf.keras.layers.Lambda(
     lambda x: tf.image.resize_with_pad(tf.cast(x, tf.float32), 160, 160),
@@ -243,15 +300,18 @@ z = tf.keras.layers.Dense(256, activation="relu")(z)
 z = tf.keras.layers.Dropout(0.25)(z)
 outputs = tf.keras.layers.Dense(len(names), activation="softmax")(z)
 model = tf.keras.Model(inputs, outputs)
+head_class_report = PerClassConfusion(len(names), [item["name"] for item in names])
 model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.0005),
-              loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+              loss="sparse_categorical_crossentropy",
+              metrics=["accuracy", head_class_report])
 callbacks = [
     tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=5,
         restore_best_weights=True, mode="max"),
     tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5,
         patience=2, min_lr=0.00002, verbose=1),
     tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_head_best.keras",
-        monitor="val_accuracy", save_best_only=True, mode="max")
+        monitor="val_accuracy", save_best_only=True, mode="max"),
+    PerClassReport(head_class_report, [item["name"] for item in names])
 ]
 print("Stage 1/2: training MobileNetV2 classification head.", flush=True)
 model.fit(x_train, y_train, batch_size=64, epochs=12,
@@ -265,15 +325,18 @@ for layer in base.layers[:-30]:
 for layer in base.layers:
     if isinstance(layer, tf.keras.layers.BatchNormalization):
         layer.trainable = False
+fine_class_report = PerClassConfusion(len(names), [item["name"] for item in names])
 model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.00001),
-              loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+              loss="sparse_categorical_crossentropy",
+              metrics=["accuracy", fine_class_report])
 fine_callbacks = [
     tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=5,
         restore_best_weights=True, mode="max"),
     tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5,
         patience=2, min_lr=0.000001, verbose=1),
     tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_finetune_best.keras",
-        monitor="val_accuracy", save_best_only=True, mode="max")
+        monitor="val_accuracy", save_best_only=True, mode="max"),
+    PerClassReport(fine_class_report, [item["name"] for item in names])
 ]
 history = model.fit(x_train, y_train, batch_size=64, epochs=25,
                     validation_data=(x_val, y_val), shuffle=True,
