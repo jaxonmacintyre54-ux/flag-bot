@@ -278,6 +278,11 @@ class PerClassConfusion(tf.keras.metrics.Metric):
             name="matrix", shape=(num_classes, num_classes),
             initializer="zeros", dtype=tf.int64)
 
+    def reset_state(self):
+        # Keras 2.15 may reset metric variables with a scalar zero, which
+        # cannot be assigned to this matrix on all TensorFlow builds.
+        self.matrix.assign(tf.zeros_like(self.matrix))
+
     def update_state(self, y_true, y_pred, sample_weight=None):
         truth = tf.cast(tf.reshape(y_true, [-1]), tf.int32)
         predicted = tf.argmax(y_pred, axis=-1, output_type=tf.int32)
@@ -301,8 +306,9 @@ class WildValidationReport(tf.keras.callbacks.Callback):
         self.tracker, self.class_names = tracker, class_names
 
     def on_epoch_end(self, epoch, logs=None):
-        loss, accuracy = self.model.evaluate(
+        results = self.model.evaluate(
             self.images, self.labels, batch_size=64, verbose=0)
+        loss, accuracy = results[0], results[1]
         print(f"Wild validation — loss: {loss:.4f} — accuracy: {accuracy:.4%}", flush=True)
         matrix = self.tracker.matrix.numpy()
         support, correct = matrix.sum(axis=1), matrix.diagonal()
@@ -416,10 +422,20 @@ fine_callbacks = [
 history = model.fit(x_train, y_train, batch_size=64, epochs=25,
                     validation_data=(x_val, y_val), shuffle=True,
                     callbacks=fine_callbacks, verbose=2)
-head_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_head_best.keras", safe_mode=False)
-head_loss, head_accuracy = head_model.evaluate(x_val, y_val, verbose=0)
-fine_model = tf.keras.models.load_model("/tmp/flagbot_mobilenet_finetune_best.keras", safe_mode=False)
-fine_loss, fine_accuracy = fine_model.evaluate(x_val, y_val, verbose=0)
+# Load checkpoints without their serialized custom metric state. Recompile
+# with ordinary accuracy for clean checkpoint comparison and final testing.
+head_model = tf.keras.models.load_model(
+    "/tmp/flagbot_mobilenet_head_best.keras", safe_mode=False, compile=False)
+head_model.compile(optimizer=tf.keras.optimizers.Adam(),
+                   loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+head_results = head_model.evaluate(x_val, y_val, verbose=0)
+head_loss, head_accuracy = head_results[0], head_results[1]
+fine_model = tf.keras.models.load_model(
+    "/tmp/flagbot_mobilenet_finetune_best.keras", safe_mode=False, compile=False)
+fine_model.compile(optimizer=tf.keras.optimizers.Adam(),
+                   loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+fine_results = fine_model.evaluate(x_val, y_val, verbose=0)
+fine_loss, fine_accuracy = fine_results[0], fine_results[1]
 if head_accuracy >= fine_accuracy:
     best_model, best_val = head_model, head_accuracy
     print("Keeping the stronger frozen-backbone checkpoint.", flush=True)
@@ -436,6 +452,7 @@ with open(os.path.join(ASSETS, "mobilenet_flag_model.tflite"), "wb") as f:
 with open(os.path.join(ASSETS, "mobilenet_flag_labels.json"), "w", encoding="utf-8") as f:
     json.dump(names, f, ensure_ascii=False, separators=(",", ":"))
 print(f"Saved experimental MobileNetV2 model ({len(tflite)} bytes) and {len(names)} labels.", flush=True)
-wild_test_loss, wild_test_accuracy = best_model.evaluate(
+wild_test_results = best_model.evaluate(
     x_wild_test, y_wild_test, batch_size=64, verbose=0)
+wild_test_loss, wild_test_accuracy = wild_test_results[0], wild_test_results[1]
 print(f"FINAL HELD-OUT WILD TEST — loss: {wild_test_loss:.4f} — accuracy: {wild_test_accuracy:.4%}", flush=True)
