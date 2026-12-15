@@ -57,7 +57,17 @@ def main():
             if data:
                 images.append({"src": data, "name": p.name})
         cards.append({"id": class_id, "count": len(files), "images": images})
-    payload = json.dumps({"dataset": ref, "classes": cards, "countries": country_options()}, separators=(",", ":"))
+    map_path = Path(__file__).resolve().parent.parent / "data" / "class_id_map.json"
+    try:
+        saved_map = json.loads(map_path.read_text(encoding="utf-8"))
+        initial_mapping = saved_map.get("classes", {}) if saved_map.get("dataset") == ref else {}
+    except Exception as exc:
+        print(f"Saved class map unavailable: {exc}", flush=True)
+        initial_mapping = {}
+    payload = json.dumps({
+        "dataset": ref, "classes": cards, "countries": country_options(),
+        "mapping": initial_mapping
+    }, separators=(",", ":"))
     page = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Flag dataset class mapper</title><style>
 *{box-sizing:border-box}body{font:15px system-ui;margin:0;background:#f3f5f8;color:#172033}
@@ -77,7 +87,7 @@ select{width:100%;padding:10px;border:1px solid #bdc7d5;border-radius:8px;backgr
 <script>
 const DATA = __DATA__;
 const savedKey = "flagbot-class-map-" + DATA.dataset;
-let mapping = {};
+let mapping = DATA.mapping || {};
 try { mapping = JSON.parse(localStorage.getItem(savedKey) || "{}"); } catch(e) {}
 const countries = DATA.countries;
 const cards = document.getElementById("cards");
