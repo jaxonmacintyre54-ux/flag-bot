@@ -17,14 +17,14 @@ np.random.seed(SEED)
 tf.random.set_seed(SEED)
 SIDE = 160
 ASSET = "app/src/main/assets/flag_detector.tflite"
-FLAG_FIELD = "detections"
+FLAG_FIELDS = ("detections", "segmentations")
 
 def load_open_images(split, limit, dataset_name):
-    print(f"Loading Open Images V6 {split}: Flag detections, up to {limit} images...", flush=True)
+    print(f"Loading Open Images V6 {split}: Flag boxes/masks, up to {limit} images...", flush=True)
     dataset = foz.load_zoo_dataset(
         "open-images-v6",
         split=split,
-        label_types=["detections"],
+        label_types=["detections", "segmentations"],
         classes=["Flag"],
         max_samples=limit,
         shuffle=True,
@@ -32,18 +32,31 @@ def load_open_images(split, limit, dataset_name):
         dataset_name=dataset_name,
     )
     records = []
+    label_counts = {}
     for sample in dataset.iter_samples(progress=True):
-        detections = getattr(sample, FLAG_FIELD, None)
-        if detections is None:
-            continue
-        for det in detections.detections:
-            if str(det.label).strip().lower() != "flag":
+        for field_name in FLAG_FIELDS:
+            labels = getattr(sample, field_name, None)
+            if labels is None:
                 continue
-            box = det.bounding_box
-            if len(box) != 4 or box[2] <= 0.01 or box[3] <= 0.01:
-                continue
-            records.append((sample.filepath, tuple(float(v) for v in box)))
-    print(f"Open Images {split}: {len(records)} usable flag boxes from {len(dataset)} images.", flush=True)
+            label_counts[field_name] = label_counts.get(field_name, 0) + 1
+            for det in getattr(labels, "detections", []):
+                if str(getattr(det, "label", "")).strip().lower() != "flag":
+                    continue
+                box = getattr(det, "bounding_box", None)
+                if box is None or len(box) != 4:
+                    continue
+                box = tuple(float(v) for v in box)
+                if box[2] <= 0.01 or box[3] <= 0.01:
+                    continue
+                records.append((sample.filepath, box))
+    print(
+        f"Open Images {split}: {len(records)} usable flag boxes from {len(dataset)} images; "
+        f"loaded label fields: {label_counts}.",
+        flush=True,
+    )
+    if not records:
+        print(f"Available sample fields: {list(dataset.get_field_schema().keys())}", flush=True)
+        print("No Flag instances were exposed as detection objects; refusing to train.", flush=True)
     return records
 
 def random_background():
