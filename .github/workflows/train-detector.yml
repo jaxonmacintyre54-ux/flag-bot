@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/train-detector.yml'
       - 'scripts/train_flag_detector.py'
+      - 'scripts/train_flag_detector_openimages.py'
 
 permissions:
   contents: write
@@ -14,7 +15,7 @@ permissions:
 jobs:
   train-detector:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -23,15 +24,15 @@ jobs:
           python-version: '3.11'
 
       - name: Install detector training dependencies
-        run: python -m pip install --quiet "numpy<2" pillow pycountry opencv-python-headless tensorflow-cpu==2.15.1
+        run: python -m pip install --quiet "numpy<2" pillow pycountry opencv-python-headless tensorflow-cpu==2.15.1 fiftyone
 
-      - name: Train four-corner detector
-        run: python scripts/train_flag_detector.py
+      - name: Download Open Images V6 flag boxes and train detector
+        run: python scripts/train_flag_detector_openimages.py
 
       - name: Upload trained detector backup
         uses: actions/upload-artifact@v4
         with:
-          name: FlagBot-corner-detector-model
+          name: FlagBot-corner-detector-openimages
           path: app/src/main/assets/flag_detector.tflite
           if-no-files-found: error
           retention-days: 90
@@ -41,7 +42,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add app/src/main/assets/flag_detector.tflite
-          git commit -m "Add trained FlagBot corner detector"
+          git commit -m "Train FlagBot detector with Open Images V6"
 
           # Another training workflow may update main while this model trains.
           # Rebase our model commit onto the newest main before pushing.
