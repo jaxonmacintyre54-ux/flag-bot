@@ -294,15 +294,35 @@ class PerClassConfusion(tf.keras.metrics.Metric):
 
 
 class WildValidationReport(tf.keras.callbacks.Callback):
-    """Evaluate the separate wild validation set once at each epoch end."""
-    def __init__(self, images, labels):
+    """Evaluate wild validation and report per-flag recall from that same pass."""
+    def __init__(self, images, labels, tracker, class_names):
         super().__init__()
         self.images, self.labels = images, labels
+        self.tracker, self.class_names = tracker, class_names
 
     def on_epoch_end(self, epoch, logs=None):
         loss, accuracy = self.model.evaluate(
             self.images, self.labels, batch_size=64, verbose=0)
         print(f"Wild validation — loss: {loss:.4f} — accuracy: {accuracy:.4%}", flush=True)
+        matrix = self.tracker.matrix.numpy()
+        support, correct = matrix.sum(axis=1), matrix.diagonal()
+        rows = [(i, 100.0 * correct[i] / support[i], int(support[i]))
+                for i in range(len(self.class_names))
+                if support[i] > 0 and self.class_names[i] != "No flag / other"]
+        rows.sort(key=lambda row: (-row[1], self.class_names[row[0]]))
+        def line(row):
+            i, score, count = row
+            return f"  {self.class_names[i]}: {score:.1f}% ({int(correct[i])}/{count})"
+        print("Wild-photo TOP 10 flags:", flush=True)
+        for row in rows[:10]:
+            print(line(row), flush=True)
+        print("Wild-photo BOTTOM 10 flags:", flush=True)
+        for row in sorted(rows, key=lambda row: (row[1], self.class_names[row[0]]))[:10]:
+            print(line(row), flush=True)
+        low = [row for row in rows if row[1] < 50.0]
+        print(f"Wild-photo flags below 50%: {len(low)}", flush=True)
+        for row in sorted(low, key=lambda row: (row[1], self.class_names[row[0]])):
+            print(line(row), flush=True)
 
 
 class PerClassReport(tf.keras.callbacks.Callback):
@@ -365,7 +385,7 @@ callbacks = [
     tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_head_best.keras",
         monitor="val_accuracy", save_best_only=True, mode="max"),
     PerClassReport(head_class_report, [item["name"] for item in names]),
-    WildValidationReport(x_wild_val, y_wild_val)
+    WildValidationReport(x_wild_val, y_wild_val, head_class_report, [item["name"] for item in names])
 ]
 print("Stage 1/2: training MobileNetV2 classification head.", flush=True)
 model.fit(x_train, y_train, batch_size=64, epochs=12,
@@ -391,7 +411,7 @@ fine_callbacks = [
     tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_finetune_best.keras",
         monitor="val_accuracy", save_best_only=True, mode="max"),
     PerClassReport(fine_class_report, [item["name"] for item in names]),
-    WildValidationReport(x_wild_val, y_wild_val)
+    WildValidationReport(x_wild_val, y_wild_val, fine_class_report, [item["name"] for item in names])
 ]
 history = model.fit(x_train, y_train, batch_size=64, epochs=25,
                     validation_data=(x_val, y_val), shuffle=True,
