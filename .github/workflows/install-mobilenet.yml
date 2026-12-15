@@ -16,13 +16,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download the recovered MobileNetV2 model
+      - name: Download the newly trained MobileNetV2 model
         uses: actions/download-artifact@v4
         with:
-          name: FlagBot-MobileNetV2-recovered
+          name: FlagBot-MobileNetV2-experiment
           path: recovered
           repository: ${{ github.repository }}
-          run-id: 49193549584
+          run-id: 49432095073
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Validate model and labels, then preserve the current model
