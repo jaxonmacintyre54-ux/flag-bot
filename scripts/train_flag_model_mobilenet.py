@@ -97,6 +97,7 @@ for country in pycountry.countries:
     if len(names) % 25 == 0:
         print(f"Prepared sources for {len(names)} country classes", flush=True)
 
+canonical_counts = [len(items) for items in class_sources]
 external_added = load_external_flag_sources(names, class_sources)
 print(f"Total original sources after external datasets: {sum(len(x) for x in class_sources)} "
       f"(including {external_added} external photos/crops).", flush=True)
@@ -178,42 +179,73 @@ def make_negative():
         im = im.resize((W, H), Image.Resampling.BILINEAR)
     return np.asarray(im, dtype=np.uint8)
 
-# Hold out complete original images for validation. This prevents nearly
-# identical augmented copies of a source photo leaking into both splits.
+# Keep three genuinely separate evaluation groups:
+# baseline validation uses held-out canonical artwork; wild validation and
+# wild test use disjoint real-world images. No external test folders are loaded.
 x_train, y_train, x_val, y_val = [], [], [], []
+x_wild_val, y_wild_val, x_wild_test, y_wild_test = [], [], [], []
+wild_train_count = wild_val_count = wild_test_count = 0
+
 for idx, originals in enumerate(class_sources):
-    # Cap sources per class to keep GitHub-hosted training memory predictable.
-    # Prefer many independent photos over dozens of near-identical augmentations.
-    order = list(range(len(originals)))
-    random.shuffle(order)
-    order = order[:40]
-    if len(order) >= 2:
-        val_ids = set(order[:max(1, int(round(len(order) * 0.20)))])
+    canonical = originals[:canonical_counts[idx]]
+    wild = originals[canonical_counts[idx]:]
+    random.shuffle(canonical)
+    canonical = canonical[:40]
+    if len(canonical) >= 2:
+        n_val = max(1, int(round(len(canonical) * 0.20)))
+        canonical_val, canonical_train = canonical[:n_val], canonical[n_val:]
     else:
-        val_ids = set()
-    for source_id in order:
-        source = originals[source_id]
-        target_x, target_y = (x_val, y_val) if source_id in val_ids else (x_train, y_train)
-        count = 1 if source_id in val_ids else 2
-        for _ in range(count):
-            target_x.append(augment_flag(source, strong=source_id in val_ids))
-            target_y.append(idx)
-    if not val_ids:
-        # Single-source class: validation is augmented from the same canonical
-        # image; the log calls this out so this score is not mistaken for a
-        # fully independent real-photo test.
+        canonical_val, canonical_train = [], canonical
+
+    for source in canonical_train:
         for _ in range(2):
-            x_val.append(augment_flag(originals[0], strong=True))
-            y_val.append(idx)
+            x_train.append(augment_flag(source))
+            y_train.append(idx)
+    for source in canonical_val:
+        x_val.append(augment_flag(source, strong=True))
+        y_val.append(idx)
+    if not canonical_val and canonical:
+        # Flag class with one canonical source: score is not independent.
+        x_val.append(augment_flag(canonical[0], strong=True))
+        y_val.append(idx)
+
+    random.shuffle(wild)
+    wild = wild[:80]
+    if len(wild) >= 3:
+        n_test = max(1, int(round(len(wild) * 0.20)))
+        n_val = max(1, int(round(len(wild) * 0.20)))
+        wild_test = wild[:n_test]
+        wild_val = wild[n_test:n_test + n_val]
+        wild_train = wild[n_test + n_val:]
+    elif len(wild) == 2:
+        wild_train, wild_val, wild_test = [], wild[:1], wild[1:]
+    elif len(wild) == 1:
+        # Do not reuse a single wild photo across training and evaluation.
+        wild_train, wild_val, wild_test = [], [], wild
+    else:
+        wild_train, wild_val, wild_test = [], [], []
+
+    for source in wild_train:
+        x_train.append(augment_flag(source, strong=True))
+        y_train.append(idx)
+        wild_train_count += 1
+    for source in wild_val:
+        x_wild_val.append(np.asarray(source.resize((W, H), Image.Resampling.LANCZOS), dtype=np.uint8))
+        y_wild_val.append(idx)
+        wild_val_count += 1
+    for source in wild_test:
+        x_wild_test.append(np.asarray(source.resize((W, H), Image.Resampling.LANCZOS), dtype=np.uint8))
+        y_wild_test.append(idx)
+        wild_test_count += 1
+
     if (idx + 1) % 25 == 0:
-        print(f"Generated examples for {idx + 1}/{len(class_sources)} classes", flush=True)
+        print(f"Prepared separated splits for {idx + 1}/{len(class_sources)} classes", flush=True)
 
 negative_index = len(names)
 names.append({"code": "ZZZ", "name": "No flag / other"})
 for _ in range(2500):
     x_train.append(make_negative())
     y_train.append(negative_index)
-# Add a separate validation set of negatives explicitly.
 for _ in range(500):
     x_val.append(make_negative())
     y_val.append(negative_index)
@@ -222,11 +254,19 @@ x_train = np.asarray(x_train, dtype=np.uint8)
 y_train = np.asarray(y_train, dtype=np.int32)
 x_val = np.asarray(x_val, dtype=np.uint8)
 y_val = np.asarray(y_val, dtype=np.int32)
+x_wild_val = np.asarray(x_wild_val, dtype=np.uint8)
+y_wild_val = np.asarray(y_wild_val, dtype=np.int32)
+x_wild_test = np.asarray(x_wild_test, dtype=np.uint8)
+y_wild_test = np.asarray(y_wild_test, dtype=np.int32)
 train_order = np.random.permutation(len(x_train))
 val_order = np.random.permutation(len(x_val))
 x_train, y_train = x_train[train_order], y_train[train_order]
 x_val, y_val = x_val[val_order], y_val[val_order]
-print(f"Dataset: {len(x_train)} train, {len(x_val)} validation, {len(names)} classes, {W}x{H}.", flush=True)
+print(f"Baseline: {len(x_val)} validation images (regular flag artwork + no-flag).", flush=True)
+print(f"Wild: {wild_train_count} train, {wild_val_count} validation, {wild_test_count} held-out test photos.", flush=True)
+if len(x_wild_val) == 0 or len(x_wild_test) == 0:
+    raise SystemExit("Not enough independent real-world photos for separate wild validation and test sets; refusing to report misleading scores.")
+print(f"Training dataset: {len(x_train)} images, {len(names)} classes, {W}x{H}.", flush=True)
 
 class PerClassConfusion(tf.keras.metrics.Metric):
     """Accumulate validation confusion counts during the existing model pass."""
@@ -251,6 +291,18 @@ class PerClassConfusion(tf.keras.metrics.Metric):
         correct = tf.linalg.trace(self.matrix)
         return tf.math.divide_no_nan(tf.cast(correct, tf.float32),
                                      tf.cast(total, tf.float32))
+
+
+class WildValidationReport(tf.keras.callbacks.Callback):
+    """Evaluate the separate wild validation set once at each epoch end."""
+    def __init__(self, images, labels):
+        super().__init__()
+        self.images, self.labels = images, labels
+
+    def on_epoch_end(self, epoch, logs=None):
+        loss, accuracy = self.model.evaluate(
+            self.images, self.labels, batch_size=64, verbose=0)
+        print(f"Wild validation — loss: {loss:.4f} — accuracy: {accuracy:.4%}", flush=True)
 
 
 class PerClassReport(tf.keras.callbacks.Callback):
@@ -311,7 +363,8 @@ callbacks = [
         patience=2, min_lr=0.00002, verbose=1),
     tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_head_best.keras",
         monitor="val_accuracy", save_best_only=True, mode="max"),
-    PerClassReport(head_class_report, [item["name"] for item in names])
+    PerClassReport(head_class_report, [item["name"] for item in names]),
+    WildValidationReport(x_wild_val, y_wild_val)
 ]
 print("Stage 1/2: training MobileNetV2 classification head.", flush=True)
 model.fit(x_train, y_train, batch_size=64, epochs=12,
@@ -336,7 +389,8 @@ fine_callbacks = [
         patience=2, min_lr=0.000001, verbose=1),
     tf.keras.callbacks.ModelCheckpoint("/tmp/flagbot_mobilenet_finetune_best.keras",
         monitor="val_accuracy", save_best_only=True, mode="max"),
-    PerClassReport(fine_class_report, [item["name"] for item in names])
+    PerClassReport(fine_class_report, [item["name"] for item in names]),
+    WildValidationReport(x_wild_val, y_wild_val)
 ]
 history = model.fit(x_train, y_train, batch_size=64, epochs=25,
                     validation_data=(x_val, y_val), shuffle=True,
@@ -361,3 +415,6 @@ with open(os.path.join(ASSETS, "mobilenet_flag_model.tflite"), "wb") as f:
 with open(os.path.join(ASSETS, "mobilenet_flag_labels.json"), "w", encoding="utf-8") as f:
     json.dump(names, f, ensure_ascii=False, separators=(",", ":"))
 print(f"Saved experimental MobileNetV2 model ({len(tflite)} bytes) and {len(names)} labels.", flush=True)
+wild_test_loss, wild_test_accuracy = best_model.evaluate(
+    x_wild_test, y_wild_test, batch_size=64, verbose=0)
+print(f"FINAL HELD-OUT WILD TEST — loss: {wild_test_loss:.4f} — accuracy: {wild_test_accuracy:.4%}", flush=True)
