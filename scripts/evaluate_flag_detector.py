@@ -19,7 +19,7 @@ import fiftyone.zoo as foz
 SIDE = 160
 MODEL_PATH = "app/src/main/assets/flag_detector.tflite"
 REPORT_PATH = "flagbot_corner_detector_metrics.json"
-DATASET_NAME = "flagbot-open-images-v6-flag-eval"
+DATASET_NAME = "flagbot-open-images-v6-flag-eval-v2"
 MAX_IMAGES = 1000
 CONFIDENCE_THRESHOLDS = (0.25, 0.38, 0.50, 0.65, 0.80)
 IOU_THRESHOLDS = (0.50, 0.75)
@@ -33,7 +33,7 @@ def load_validation_records():
         dataset = foz.load_zoo_dataset(
             "open-images-v6",
             split="validation",
-            label_types=["detections"],
+            label_types=["detections", "segmentations"],
             classes=["Flag"],
             max_samples=MAX_IMAGES,
             shuffle=True,
@@ -41,16 +41,20 @@ def load_validation_records():
             dataset_name=DATASET_NAME,
         )
     by_image = defaultdict(list)
+    label_counts = {}
     for sample in dataset.iter_samples(progress=True):
-        labels = getattr(sample, "detections", None)
-        if labels is None:
-            continue
-        for det in getattr(labels, "detections", []):
-            if str(getattr(det, "label", "")).strip().lower() != "flag":
+        for field_name in ("detections", "segmentations"):
+            labels = getattr(sample, field_name, None)
+            if labels is None:
                 continue
-            box = getattr(det, "bounding_box", None)
-            if box is not None and len(box) == 4 and box[2] > 0 and box[3] > 0:
-                by_image[sample.filepath].append(tuple(float(v) for v in box))
+            label_counts[field_name] = label_counts.get(field_name, 0) + 1
+            for det in getattr(labels, "detections", []):
+                if str(getattr(det, "label", "")).strip().lower() != "flag":
+                    continue
+                box = getattr(det, "bounding_box", None)
+                if box is not None and len(box) == 4 and box[2] > 0 and box[3] > 0:
+                    by_image[sample.filepath].append(tuple(float(v) for v in box))
+    print(f"Loaded annotation fields: {label_counts}", flush=True)
     records = [(path, boxes) for path, boxes in by_image.items() if Path(path).is_file()]
     print(f"Validation images with at least one usable Flag box: {len(records)}", flush=True)
     if not records:
