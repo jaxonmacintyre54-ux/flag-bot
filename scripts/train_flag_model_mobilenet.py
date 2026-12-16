@@ -452,7 +452,92 @@ with open(os.path.join(ASSETS, "mobilenet_flag_model.tflite"), "wb") as f:
 with open(os.path.join(ASSETS, "mobilenet_flag_labels.json"), "w", encoding="utf-8") as f:
     json.dump(names, f, ensure_ascii=False, separators=(",", ":"))
 print(f"Saved experimental MobileNetV2 model ({len(tflite)} bytes) and {len(names)} labels.", flush=True)
-wild_test_results = best_model.evaluate(
-    x_wild_test, y_wild_test, batch_size=64, verbose=0)
-wild_test_loss, wild_test_accuracy = wild_test_results[0], wild_test_results[1]
-print(f"FINAL HELD-OUT WILD TEST — loss: {wild_test_loss:.4f} — accuracy: {wild_test_accuracy:.4%}", flush=True)
+
+# Final, consistent metrics for all three independent evaluation splits.
+# Macro scores weight each represented class equally; weighted scores account
+# for class support. The final "No flag / other" class is reported separately.
+def calculate_metrics(model_to_score, images, labels, split_name):
+    probabilities = model_to_score.predict(images, batch_size=64, verbose=0)
+    predicted = np.argmax(probabilities, axis=1)
+    truth = np.asarray(labels, dtype=np.int64)
+    class_count = len(names)
+    matrix = np.zeros((class_count, class_count), dtype=np.int64)
+    np.add.at(matrix, (truth, predicted), 1)
+    support = matrix.sum(axis=1)
+    predicted_count = matrix.sum(axis=0)
+    true_positive = np.diag(matrix)
+    precision = np.divide(true_positive, predicted_count,
+                          out=np.zeros(class_count, dtype=float),
+                          where=predicted_count > 0)
+    recall = np.divide(true_positive, support,
+                       out=np.zeros(class_count, dtype=float),
+                       where=support > 0)
+    f1 = np.divide(2 * precision * recall, precision + recall,
+                   out=np.zeros(class_count, dtype=float),
+                   where=(precision + recall) > 0)
+    represented = support > 0
+    flag_classes = represented.copy()
+    flag_classes[negative_index] = False
+    def averages(mask):
+        if not np.any(mask):
+            return {"precision": 0.0, "recall": 0.0, "f1": 0.0}
+        weights = support[mask].astype(float)
+        return {
+            "precision": float(np.mean(precision[mask])),
+            "recall": float(np.mean(recall[mask])),
+            "f1": float(np.mean(f1[mask])),
+            "weighted_precision": float(np.average(precision[mask], weights=weights)),
+            "weighted_recall": float(np.average(recall[mask], weights=weights)),
+            "weighted_f1": float(np.average(f1[mask], weights=weights))
+        }
+    total = int(matrix.sum())
+    correct = int(true_positive.sum())
+    per_class = []
+    for i, label_info in enumerate(names):
+        tp = int(true_positive[i])
+        fp = int(predicted_count[i] - tp)
+        fn = int(support[i] - tp)
+        tn = total - tp - fp - fn
+        per_class.append({
+            "name": label_info["name"], "code": label_info["code"],
+            "support": int(support[i]), "predicted": int(predicted_count[i]),
+            "precision": float(precision[i]), "recall": float(recall[i]),
+            "f1": float(f1[i]),
+            "specificity": float(tn / (tn + fp)) if (tn + fp) else 0.0,
+            "false_positive_rate": float(fp / (fp + tn)) if (fp + tn) else 0.0
+        })
+    report = {
+        "split": split_name, "samples": total, "correct": correct,
+        "accuracy": float(correct / total) if total else 0.0,
+        "flag_classes_macro": averages(flag_classes),
+        "all_classes_macro": averages(represented),
+        "no_flag_other": per_class[negative_index],
+        "per_class": per_class,
+        "confusion_matrix": matrix.tolist()
+    }
+    print(f"\\n===== {split_name.upper()} METRICS ({total} images) =====", flush=True)
+    print(f"Accuracy: {report['accuracy']:.2%}", flush=True)
+    for scope in ("flag_classes_macro", "all_classes_macro"):
+        m = report[scope]
+        print(f"{scope}: precision {m['precision']:.2%} | recall {m['recall']:.2%} | "
+              f"F1 {m['f1']:.2%} | weighted F1 {m['weighted_f1']:.2%}", flush=True)
+    nf = report["no_flag_other"]
+    print(f"No-flag class: precision {nf['precision']:.2%} | recall {nf['recall']:.2%} | "
+          f"F1 {nf['f1']:.2%} | specificity {nf['specificity']:.2%}", flush=True)
+    print("Lowest-recall flag classes:", flush=True)
+    for row in sorted(per_class[:negative_index], key=lambda x: (x["recall"], x["name"]))[:10]:
+        print(f"  {row['name']}: P {row['precision']:.1%} | R {row['recall']:.1%} | "
+              f"F1 {row['f1']:.1%} | n={row['support']}", flush=True)
+    return report
+
+metrics_report = {
+    "model": "MobileNetV2",
+    "input_size": f"{W}x{H}",
+    "classes": len(names),
+    "validation": calculate_metrics(best_model, x_val, y_val, "Canonical validation"),
+    "wild_validation": calculate_metrics(best_model, x_wild_val, y_wild_val, "Wild validation"),
+    "wild_test": calculate_metrics(best_model, x_wild_test, y_wild_test, "Held-out wild test")
+}
+with open("flagbot_mobilenet_metrics.json", "w", encoding="utf-8") as report_file:
+    json.dump(metrics_report, report_file, ensure_ascii=False, indent=2)
+print("\\nSaved detailed metrics to flagbot_mobilenet_metrics.json", flush=True)
