@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Train an experimental YOLO flag detector and log image-hit metrics each epoch.
+
+The existing four-corner TFLite detector is deliberately left untouched.
+Open Images supplies bounding boxes. Wild photos are positive-only and therefore
+wild_accuracy is a positive-image detection hit rate, not precision.
+"""
+import csv, json, os, random, shutil
+from pathlib import Path
+
+import cv2
+import numpy as np
+import fiftyone as fo
+import fiftyone.zoo as foz
+from ultralytics import YOLO
+
+SEED = 20261216
+random.seed(SEED)
+np.random.seed(SEED)
+ROOT = Path("detector_yolo_data")
+SIDE = 640
+CONF = 0.25
+IOU = 0.50
+EPOCHS = int(os.environ.get("FLAGBOT_YOLO_EPOCHS", "30"))
+BATCH = int(os.environ.get("FLAGBOT_YOLO_BATCH", "16"))
+DEVICE = os.environ.get("FLAGBOT_YOLO_DEVICE", "")
+METRICS_PATH = Path("flagbot_yolo_epoch_metrics.csv")
+
+def prepare_split(split, limit, name):
+    print(f"Loading Open Images V6 {split} Flag boxes (limit {limit})...", flush=True)
+    if name in fo.list_datasets():
+        fo.delete_dataset(name)
+    ds = foz.load_zoo_dataset(
+        "open-images-v6", split=split,
+        label_types=["detections"], classes=["Flag"],
+        max_samples=limit, shuffle=True, seed=SEED, dataset_name=name,
+    )
+    image_dir = ROOT / "images" / split
+    label_dir = ROOT / "labels" / split
+    image_dir.mkdir(parents=True, exist_ok=True)
+    label_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for i, sample in enumerate(ds.iter_samples(progress=True)):
+        boxes = []
+        dets = getattr(getattr(sample, "detections", None), "detections", []) or []
+        for d in dets:
+            if str(getattr(d, "label", "")).lower() != "flag":
+                continue
+            x, y, w, h = map(float, d.bounding_box)
+            if w <= 0.002 or h <= 0.002:
+                continue
+            boxes.append((max(0,x), max(0,y), min(1,x+w), min(1,y+h)))
+        if not boxes or not Path(sample.filepath).is_file():
+            continue
+        dest = image_dir / f"{split}_{i:06d}.jpg"
+        if not cv2.imwrite(str(dest), cv2.imread(sample.filepath)):
+            continue
+        with (label_dir / (dest.stem + ".txt")).open("w") as f:
+            for x1,y1,x2,y2 in boxes:
+                cx,cy = (x1+x2)/2, (y1+y2)/2
+                f.write(f"0 {cx:.6f} {cy:.6f} {x2-x1:.6f} {y2-y1:.6f}\n")
+        rows.append((str(dest), boxes))
+    print(f"{split}: exported {len(rows)} annotated images.", flush=True)
+    return rows
+
+def prepare_wild():
+    """Use held-out-by-folder positive flag photos; no bbox labels are available."""
+    out = ROOT / "wild"
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        import kagglehub
+        import pycountry
+        from scripts.external_flag_data import load_numeric_class_map
+        root = Path(kagglehub.dataset_download(
+            os.environ.get("FLAGBOT_KAGGLE_DATASET", "sjetley/country-flags-in-the-wild")))
+        numeric = load_numeric_class_map()
+        valid = {str(k) for k in numeric}
+        candidates = []
+        for p in root.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in {".jpg",".jpeg",".png",".webp",".bmp"}:
+                continue
+            if any(x.lower() in {"test","testing","test_images","testset"} for x in p.parts):
+                continue
+            if p.parent.name.isdigit() and p.parent.name in valid:
+                candidates.append(p)
+        random.shuffle(candidates)
+        paths = []
+        for i, src in enumerate(candidates[:200]):
+            dst = out / f"wild_{i:04d}.jpg"
+            if cv2.imwrite(str(dst), cv2.imread(str(src))):
+                paths.append(str(dst))
+        print(f"Wild positive images available: {len(paths)}", flush=True)
+        return paths
+    except Exception as e:
+        print(f"Wild photo set unavailable: {e}", flush=True)
+        return []
+
+def iou_xyxy(a,b):
+    x1=max(a[0],b[0]); y1=max(a[1],b[1])
+    x2=min(a[2],b[2]); y2=min(a[3],b[3])
+    inter=max(0,x2-x1)*max(0,y2-y1)
+    aa=max(0,a[2]-a[0])*max(0,a[3]-a[1])
+    bb=max(0,b[2]-b[0])*max(0,b[3]-b[1])
+    return inter/(aa+bb-inter+1e-9)
+
+def hit_rate(model, rows, limit=None):
+    if not rows:
+        return float("nan")
+    subset = rows if limit is None else rows[:limit]
+    hits=0
+    for item in subset:
+        path, gt_boxes = item if isinstance(item, tuple) else (item, None)
+        result = model.predict(path, imgsz=SIDE, conf=CONF, verbose=False)[0]
+        preds = result.boxes.xyxy.cpu().numpy().tolist() if result.boxes is not None else []
+        if gt_boxes is None:
+            good = bool(preds)
+        else:
+            image = cv2.imread(path)
+            h,w=image.shape[:2]
+            gt=[(x1*w,y1*h,x2*w,y2*h) for x1,y1,x2,y2 in gt_boxes]
+            good=any(iou_xyxy(p,g)>=IOU for p in preds for g in gt)
+        hits += int(good)
+    return hits / len(subset)
+
+def main():
+    if ROOT.exists():
+        shutil.rmtree(ROOT)
+    train_rows=prepare_split("train", 2500, "flagbot-yolo-openimages-train")
+    val_rows=prepare_split("validation", 1000, "flagbot-yolo-openimages-val")
+    if len(train_rows)<100 or len(val_rows)<20:
+        raise RuntimeError(f"Not enough annotated data: train={len(train_rows)}, val={len(val_rows)}")
+    wild_paths=prepare_wild()
+    yaml_path=ROOT/"data.yaml"
+    yaml_path.write_text(
+        f"path: {ROOT.resolve()}\ntrain: images/train\nval: images/validation\nnc: 1\nnames: ['flag']\n",
+        encoding="utf-8")
+    # Small fixed subsets keep per-epoch custom metrics affordable.
+    train_eval=train_rows[:min(80,len(train_rows))]
+    val_eval=val_rows
+    wild_eval=wild_paths[:80]
+    model=YOLO(os.environ.get("FLAGBOT_YOLO_BASE", "yolo11n.pt"))
+    metric_rows=[]
+    def epoch_metrics(trainer):
+        # Reuse the trained network through an inference wrapper for consistent hit-rate checks.
+        probe=YOLO(os.environ.get("FLAGBOT_YOLO_BASE", "yolo11n.pt"))
+        probe.model=trainer.model
+        probe.task="detect"
+        train_acc=hit_rate(probe, train_eval)
+        val_acc=hit_rate(probe, val_eval)
+        wild_acc=hit_rate(probe, wild_eval) if wild_eval else float("nan")
+        m=trainer.metrics or {}
+        row={
+            "epoch": int(trainer.epoch)+1,
+            "accuracy": train_acc,
+            "val_accuracy": val_acc,
+            "wild_accuracy": wild_acc,
+            "precision": float(m.get("metrics/precision(B)", float("nan"))),
+            "recall": float(m.get("metrics/recall(B)", float("nan"))),
+            "mAP50": float(m.get("metrics/mAP50(B)", float("nan"))),
+            "mAP50_95": float(m.get("metrics/mAP50-95(B)", float("nan"))),
+        }
+        metric_rows.append(row)
+        with METRICS_PATH.open("w", newline="") as f:
+            writer=csv.DictWriter(f, fieldnames=list(row))
+            writer.writeheader(); writer.writerows(metric_rows)
+        print(
+            f"Epoch {row['epoch']}: accuracy={train_acc:.1%} "
+            f"val_accuracy={val_acc:.1%} "
+            f"wild_accuracy={wild_acc:.1%} "
+            f"precision={row['precision']:.3f} recall={row['recall']:.3f} "
+            f"mAP50={row['mAP50']:.3f} mAP50-95={row['mAP50_95']:.3f}",
+            flush=True)
+    model.add_callback("on_fit_epoch_end", epoch_metrics)
+    args=dict(data=str(yaml_path), epochs=EPOCHS, imgsz=SIDE, batch=BATCH,
+              workers=2, patience=7, project="runs/flagbot", name="yolo11n",
+              exist_ok=True, pretrained=True, plots=True, verbose=True)
+    if DEVICE:
+        args["device"]=DEVICE
+    model.train(**args)
+    best=Path("runs/flagbot/yolo11n/weights/best.pt")
+    if best.exists():
+        shutil.copy2(best, "flagbot-yolo11n-best.pt")
+        print("Saved experimental weights: flagbot-yolo11n-best.pt", flush=True)
+    Path("flagbot_yolo_epoch_metrics.json").write_text(
+        json.dumps(metric_rows, indent=2), encoding="utf-8")
+    print("Existing Android TFLite detector was not modified.", flush=True)
+
+if __name__=="__main__":
+    main()
