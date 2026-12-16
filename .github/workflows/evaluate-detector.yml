@@ -1,0 +1,59 @@
+name: Evaluate FlagBot Corner Detector
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/evaluate-detector.yml'
+      - 'scripts/evaluate_flag_detector.py'
+      - 'app/src/main/assets/flag_detector.tflite'
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      FIFTYONE_DATABASE_URI: mongodb://localhost:27017
+      FIFTYONE_DATASET_ZOO_DIR: ${{ github.workspace }}/.cache/fiftyone-zoo
+      PIP_NO_CACHE_DIR: "1"
+    services:
+      mongodb:
+        image: mongo:6
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.adminCommand(\"ping\")'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk
+          df -h /
+      - name: Restore Open Images cache
+        uses: actions/cache@v4
+        with:
+          path: .cache/fiftyone-zoo
+          key: flagbot-open-images-v6-${{ runner.os }}-v2
+          restore-keys: |
+            flagbot-open-images-v6-${{ runner.os }}-v2
+      - name: Install evaluation dependencies
+        run: python -m pip install --no-cache-dir --quiet "numpy<2" pillow opencv-python-headless tensorflow-cpu==2.15.1 fiftyone
+      - name: Evaluate saved corner detector (no training)
+        run: python scripts/evaluate_flag_detector.py
+      - name: Upload corner detector metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlagBot-Corner-Detector-Metrics
+          path: flagbot_corner_detector_metrics.json
+          if-no-files-found: error
+          retention-days: 90
