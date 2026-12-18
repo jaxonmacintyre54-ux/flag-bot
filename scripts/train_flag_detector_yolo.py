@@ -40,16 +40,33 @@ def prepare_split(split, limit, name):
     image_dir.mkdir(parents=True, exist_ok=True)
     label_dir.mkdir(parents=True, exist_ok=True)
     rows = []
+    # FiftyOne's Open Images zoo loader stores requested labels under its
+    # configured label field (commonly "ground_truth"), not necessarily
+    # sample.detections. Discover the actual Detections field from each sample.
+    label_field = None
     for i, sample in enumerate(ds.iter_samples(progress=True)):
         boxes = []
-        dets = getattr(getattr(sample, "detections", None), "detections", []) or []
+        if label_field is None:
+            for field_name in sample.field_names:
+                value = sample[field_name]
+                if hasattr(value, "detections"):
+                    label_field = field_name
+                    print(f"Open Images detection field: {label_field}", flush=True)
+                    break
+            if label_field is None:
+                print(f"No Detections field found. Sample fields: {sample.field_names}", flush=True)
+                continue
+        label_container = sample[label_field]
+        dets = getattr(label_container, "detections", []) or []
         for d in dets:
-            if str(getattr(d, "label", "")).lower() != "flag":
+            if str(getattr(d, "label", "")).strip().lower() != "flag":
                 continue
             x, y, w, h = map(float, d.bounding_box)
-            if w <= 0.002 or h <= 0.002:
+            x1, y1 = max(0.0, x), max(0.0, y)
+            x2, y2 = min(1.0, x + w), min(1.0, y + h)
+            if x2 - x1 <= 0.002 or y2 - y1 <= 0.002:
                 continue
-            boxes.append((max(0,x), max(0,y), min(1,x+w), min(1,y+h)))
+            boxes.append((x1, y1, x2, y2))
         if not boxes or not Path(sample.filepath).is_file():
             continue
         dest = image_dir / f"{split}_{i:06d}.jpg"
