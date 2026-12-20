@@ -57,11 +57,14 @@ jobs:
       - name: Train YOLO nano detector
         run: python scripts/train_flag_detector_yolo.py
       - name: Upload YOLO model and epoch metrics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: FlagBot-YOLO11n-experiment
           path: |
             flagbot-yolo11n-best.pt
+            runs/flagbot/yolo11n/weights/best.pt
+            runs/flagbot/yolo11n/weights/last.pt
             flagbot_yolo_epoch_metrics.csv
             flagbot_yolo_epoch_metrics.json
             runs/flagbot/yolo11n/results.csv
