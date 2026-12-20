@@ -81,35 +81,74 @@ def prepare_split(split, limit, name):
     return rows
 
 def prepare_wild():
-    """Use held-out-by-folder positive flag photos; no bbox labels are available."""
+    """Load held-out positive flag photos from Kaggle's numeric class folders.
+
+    The class map is read directly from the repository. Importing
+    scripts.external_flag_data here fails when this file is executed as a
+    script in GitHub Actions (scripts is not an installed package).
+    """
     out = ROOT / "wild"
     out.mkdir(parents=True, exist_ok=True)
     try:
         import kagglehub
-        import pycountry
-        from scripts.external_flag_data import load_numeric_class_map
-        root = Path(kagglehub.dataset_download(
-            os.environ.get("FLAGBOT_KAGGLE_DATASET", "sjetley/country-flags-in-the-wild")))
-        numeric = load_numeric_class_map()
-        valid = {str(k) for k in numeric}
+        dataset_ref = os.environ.get(
+            "FLAGBOT_KAGGLE_DATASET", "sjetley/country-flags-in-the-wild"
+        )
+        root = Path(kagglehub.dataset_download(dataset_ref))
+        map_path = Path("data/class_id_map.json")
+        if not map_path.is_file():
+            raise FileNotFoundError(f"Numeric class map not found: {map_path}")
+        class_map = json.loads(map_path.read_text(encoding="utf-8")).get("classes", {})
+        valid = {str(k): str(v) for k, v in class_map.items()}
+        image_exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
         candidates = []
+        skipped_unmapped = 0
+        skipped_test = 0
         for p in root.rglob("*"):
-            if not p.is_file() or p.suffix.lower() not in {".jpg",".jpeg",".png",".webp",".bmp"}:
+            if not p.is_file() or p.suffix.lower() not in image_exts:
                 continue
-            if any(x.lower() in {"test","testing","test_images","testset"} for x in p.parts):
+            try:
+                relative_parts = p.relative_to(root).parts
+            except ValueError:
+                relative_parts = p.parts
+            if any(part.lower() in {"test", "testing", "test_images", "testset"} for part in relative_parts[:-1]):
+                skipped_test += 1
                 continue
-            if p.parent.name.isdigit() and p.parent.name in valid:
-                candidates.append(p)
+            # Use the nearest numeric ancestor, not just the immediate parent,
+            # so nested image folders are supported.
+            folder_id = next(
+                (part for part in reversed(relative_parts[:-1]) if part.isdigit()),
+                None,
+            )
+            if folder_id not in valid:
+                skipped_unmapped += 1
+                continue
+            candidates.append(p)
+
         random.shuffle(candidates)
         paths = []
         for i, src in enumerate(candidates[:200]):
-            dst = out / f"wild_{i:04d}.jpg"
-            if cv2.imwrite(str(dst), cv2.imread(str(src))):
+            dst = out / f"wild_{i:04d}{src.suffix.lower()}"
+            image = cv2.imread(str(src))
+            if image is not None and cv2.imwrite(str(dst), image):
                 paths.append(str(dst))
-        print(f"Wild positive images available: {len(paths)}", flush=True)
+        print(
+            f"Wild dataset: {len(candidates)} mapped positive images found; "
+            f"{len(paths)} copied for evaluation; "
+            f"{skipped_test} test images excluded; "
+            f"{skipped_unmapped} images skipped without a mapped numeric class.",
+            flush=True,
+        )
+        if not paths:
+            raise RuntimeError(
+                "Kaggle download succeeded but no images matched data/class_id_map.json. "
+                "Inspect the dataset folder layout and class IDs."
+            )
         return paths
     except Exception as e:
-        print(f"Wild photo set unavailable: {e}", flush=True)
+        print(f"Wild photo set unavailable: {type(e).__name__}: {e}", flush=True)
+        if os.environ.get("FLAGBOT_REQUIRE_WILD", "1") == "1":
+            raise
         return []
 
 def iou_xyxy(a,b):
@@ -155,6 +194,13 @@ def main():
     train_eval=train_rows[:min(80,len(train_rows))]
     val_eval=val_rows
     wild_eval=wild_paths[:80]
+    print(
+        f"Metric sample sizes: train-hit={len(train_eval)}, "
+        f"validation-hit={len(val_eval)}, wild-hit={len(wild_eval)}. "
+        "Validation hit rate requires at least one prediction with IoU >= 0.50; "
+        "mAP50/mAP50-95 are separate COCO-style metrics.",
+        flush=True,
+    )
     model=YOLO(os.environ.get("FLAGBOT_YOLO_BASE", "yolo11n.pt"))
     metric_rows=[]
     def epoch_metrics(trainer):
@@ -180,6 +226,11 @@ def main():
         with METRICS_PATH.open("w", newline="") as f:
             writer=csv.DictWriter(f, fieldnames=list(row))
             writer.writeheader(); writer.writerows(metric_rows)
+        # Persist JSON after every epoch too, so interrupted runs still leave
+        # a downloadable metrics report.
+        Path("flagbot_yolo_epoch_metrics.json").write_text(
+            json.dumps(metric_rows, indent=2), encoding="utf-8"
+        )
         print(
             f"Epoch {row['epoch']}: accuracy={train_acc:.1%} "
             f"val_accuracy={val_acc:.1%} "
